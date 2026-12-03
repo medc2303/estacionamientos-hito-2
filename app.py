@@ -226,7 +226,7 @@ if usuario_actual is None:
 
     tab_login, tab_registro = st.tabs([
         "Iniciar Sesion",
-        "Crear Cuenta Nueva (Registro en CSV)",
+        "Registro de Nuevo Cliente",
     ])
 
     with tab_login:
@@ -259,45 +259,34 @@ if usuario_actual is None:
                 st.dataframe(df_cuentas_demo, use_container_width=True, hide_index=True)
 
     with tab_registro:
+        st.caption(
+            "Por seguridad del edificio, el registro publico inicial esta habilitado exclusivamente para cuentas de CLIENTE. "
+            "Las cuentas de PROPIETARIO, PORTERIA y ADMIN son creadas unicamente por la Administracion."
+        )
         r_col1, r_col2 = st.columns(2)
         with r_col1:
-            reg_rol = st.selectbox("Tipo de Cuenta / Rol", list(ROLES_VALIDOS), key="reg_rol_sel")
-            reg_nombre = st.text_input("Nombre Completo", key="reg_nom")
+            reg_nombre = st.text_input("Nombre Completo del Cliente", key="reg_nom")
             reg_user = st.text_input("Nombre de Usuario (sin espacios)", key="reg_usr")
-            reg_pass = st.text_input("Contrasena (minimo 4 caracteres)", type="password", key="reg_pwd")
-
         with r_col2:
-            if reg_rol == "PROPIETARIO":
-                opciones_lotes_reg = [
-                    f"{e.id_estacionamiento} - {e.departamento} (Actual: {e.propietario})"
-                    for e in motor.estacionamientos
-                ]
-                sel_lote_reg = st.selectbox("Estacionamiento de tu propiedad", opciones_lotes_reg, key="reg_spot")
-                reg_spot_id = sel_lote_reg.split(" - ")[0]
-                reg_patente = "-"
-            elif reg_rol == "CLIENTE":
-                reg_patente = st.text_input("Patente del Vehiculo (ej. ABCD-12)", value="", key="reg_pat")
-                reg_spot_id = "-"
-            else:
-                st.write(f"La cuenta con rol **{reg_rol}** tendra acceso directo al modulo operativo correspondiente.")
-                reg_spot_id = "-"
-                reg_patente = "-"
+            reg_pass = st.text_input("Contrasena (minimo 4 caracteres)", type="password", key="reg_pwd")
+            reg_patente = st.text_input("Patente del Vehiculo (ej. ABCD-12)", value="", key="reg_pat")
 
-            if st.button("Registrar Cuenta en usuarios.csv e Iniciar Sesion", type="primary", use_container_width=True, key="btn_crear_cuenta"):
-                ok_reg, msg_reg, nuevo_usr = motor.registrar_cuenta_usuario(
-                    username=reg_user,
-                    password=reg_pass,
-                    rol=reg_rol,
-                    nombre_completo=reg_nombre,
-                    id_estacionamiento=reg_spot_id,
-                    patente_vehiculo=reg_patente,
-                )
-                if ok_reg and nuevo_usr:
-                    st.session_state["usuario_activo"] = nuevo_usr
-                    st.success(msg_reg)
-                    st.rerun()
-                else:
-                    st.error(msg_reg)
+        if st.button("Registrar Cuenta de Cliente e Iniciar Sesion", type="primary", use_container_width=True, key="btn_crear_cuenta"):
+            ok_reg, msg_reg, nuevo_usr = motor.registrar_cuenta_usuario(
+                username=reg_user,
+                password=reg_pass,
+                rol="CLIENTE",
+                nombre_completo=reg_nombre,
+                id_estacionamiento="-",
+                patente_vehiculo=reg_patente,
+                creado_por_admin=False,
+            )
+            if ok_reg and nuevo_usr:
+                st.session_state["usuario_activo"] = nuevo_usr
+                st.success(msg_reg)
+                st.rerun()
+            else:
+                st.error(msg_reg)
 
     st.stop()
 
@@ -798,7 +787,7 @@ elif usuario_actual.rol == "ADMIN":
 
     with tab_csv:
         sub_d1, sub_d2, sub_d3, sub_d4, sub_d5 = st.tabs([
-            "usuarios.csv",
+            "Gestion de Usuarios (usuarios.csv)",
             "reservas.csv",
             "historial_eventos.csv",
             "estacionamientos.csv y Hito 1",
@@ -806,6 +795,55 @@ elif usuario_actual.rol == "ADMIN":
         ])
 
         with sub_d1:
+            st.markdown("#### Crear Nueva Cuenta Autorizada (Propietario, Porteria, Admin o Cliente)")
+            if "adm_usr_flash" in st.session_state:
+                st.success(st.session_state.pop("adm_usr_flash"))
+
+            au_c1, au_c2 = st.columns(2)
+            with au_c1:
+                adm_rol_new = st.selectbox(
+                    "Rol a asignar",
+                    ["PROPIETARIO", "PORTERIA", "ADMIN", "CLIENTE"],
+                    key="adm_new_rol",
+                )
+                adm_nom_new = st.text_input("Nombre Completo", key="adm_new_nom")
+                adm_usr_new = st.text_input("Nombre de Usuario (sin espacios)", key="adm_new_usr")
+            with au_c2:
+                adm_pwd_new = st.text_input("Contrasena inicial (minimo 4 caracteres)", type="password", key="adm_new_pwd")
+                if adm_rol_new == "PROPIETARIO":
+                    op_lotes_adm = [
+                        f"{e.id_estacionamiento} - {e.departamento} (Actual: {e.propietario})"
+                        for e in motor.estacionamientos
+                    ]
+                    sel_lote_adm = st.selectbox("Estacionamiento asignado", op_lotes_adm, key="adm_new_spot")
+                    adm_spot_new = sel_lote_adm.split(" - ")[0]
+                    adm_pat_new = "-"
+                elif adm_rol_new == "CLIENTE":
+                    adm_pat_new = st.text_input("Patente del Vehiculo", value="", key="adm_new_pat")
+                    adm_spot_new = "-"
+                else:
+                    st.write(f"Acceso interno autorizado con rol **{adm_rol_new}**.")
+                    adm_spot_new = "-"
+                    adm_pat_new = "-"
+
+            if st.button("Crear Cuenta y Guardar en usuarios.csv", type="primary", key="btn_adm_create_usr"):
+                ok_nu, msg_nu, _ = motor.registrar_cuenta_usuario(
+                    username=adm_usr_new,
+                    password=adm_pwd_new,
+                    rol=adm_rol_new,
+                    nombre_completo=adm_nom_new,
+                    id_estacionamiento=adm_spot_new,
+                    patente_vehiculo=adm_pat_new,
+                    creado_por_admin=True,
+                )
+                if ok_nu:
+                    st.session_state["adm_usr_flash"] = msg_nu
+                    st.rerun()
+                else:
+                    st.error(msg_nu)
+
+            st.divider()
+            st.markdown("#### Cuentas Registradas en `data/usuarios.csv`")
             df_u = pd.read_csv(motor.gestor_usuarios.usuarios_csv)
             st.dataframe(df_u, use_container_width=True, hide_index=True)
             with open(motor.gestor_usuarios.usuarios_csv, "rb") as f:

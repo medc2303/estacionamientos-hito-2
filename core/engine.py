@@ -140,20 +140,31 @@ class MotorSIGE:
         nombre_completo: str,
         id_estacionamiento: str = "-",
         patente_vehiculo: str = "-",
+        creado_por_admin: bool = False,
     ) -> Tuple[bool, str, Optional[Usuario]]:
+        rol_limpio = rol.strip().upper()
+        if rol_limpio != "CLIENTE" and not creado_por_admin:
+            return (
+                False,
+                "Restriccion de seguridad: Las cuentas de PROPIETARIO, PORTERIA y ADMIN "
+                "solo pueden ser creadas desde una sesion de Administracion.",
+                None,
+            )
+
         ok, msg, usr = self.gestor_usuarios.registrar_usuario(
             username=username,
             password=password,
-            rol=rol,
+            rol=rol_limpio,
             nombre_completo=nombre_completo,
             id_estacionamiento=id_estacionamiento,
             patente_vehiculo=patente_vehiculo,
             estacionamientos_sistema=self.estacionamientos,
         )
         if ok and usr:
+            origen_actor = "ADMIN" if creado_por_admin else "REGISTRO_PUBLICO"
             self._registrar_evento(
                 tipo_evento="REGISTRO_USUARIO",
-                rol_actor=usr.rol,
+                rol_actor=origen_actor,
                 id_estacionamiento=usr.id_estacionamiento,
                 id_reserva="-",
                 propietario=usr.nombre_completo if usr.rol == "PROPIETARIO" else "-",
@@ -163,7 +174,7 @@ class MotorSIGE:
                 hora_fin="-",
                 estado_resultante="ACTIVO",
                 valor_operacion=0,
-                detalle=f"Nueva cuenta creada en usuarios.csv: '{usr.username}' con rol {usr.rol}.",
+                detalle=f"Nueva cuenta creada en usuarios.csv por {origen_actor}: '{usr.username}' con rol {usr.rol}.",
                 origen_dato="OPERACION_VIVO",
             )
             self.guardar()
