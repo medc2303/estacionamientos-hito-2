@@ -383,11 +383,14 @@ class MotorSIGE:
             return False, "Rango horario fuera de los bloques operativos (06:00 a 23:30)."
 
         bloqueados_dueno = set(est.lista_bloques_bloqueados)
-        conflicto_bloqueo = [b for b in bloques_solicitados if b in bloqueados_dueno]
+        conflicto_bloqueo = [
+            b for b in bloques_solicitados
+            if b in bloqueados_dueno or f"{fecha}@{b}" in bloqueados_dueno
+        ]
         if conflicto_bloqueo:
             return (
                 False,
-                f"{est.id_estacionamiento} tiene bloqueados los bloques: {', '.join(conflicto_bloqueo)}.",
+                f"{est.id_estacionamiento} tiene bloqueados los bloques en {fecha}: {', '.join(conflicto_bloqueo)}.",
             )
 
         fin_con_margen_m = fin_m + est.margen_seguridad_min
@@ -550,21 +553,60 @@ class MotorSIGE:
         hora_inicio_bloqueo: str,
         hora_fin_bloqueo: str,
         es_emergencia_llegue_antes: bool = False,
+        ahora_referencia: Optional[datetime] = None,
     ) -> Tuple[bool, str]:
         est = self.obtener_estacionamiento(spot_id)
         if not est:
             return False, "Estacionamiento no encontrado."
 
-        if hora_a_minutos(hora_fin_bloqueo) <= hora_a_minutos(hora_inicio_bloqueo):
-            return False, "La hora de termino del bloqueo debe ser posterior a la hora de inicio."
+        if not es_emergencia_llegue_antes:
+            ahora = ahora_referencia or obtener_ahora_chile()
+            hoy = ahora.date()
+            try:
+                fecha_dt = datetime.strptime(fecha.strip(), "%Y-%m-%d").date()
+            except Exception:
+                return False, f"Formato de fecha invalido ('{fecha}'). Usa AAAA-MM-DD."
+
+            ok_ini, ini_m = validar_formato_hora(hora_inicio_bloqueo)
+            ok_fin, fin_m = validar_formato_hora(hora_fin_bloqueo)
+            if not ok_ini or not ok_fin:
+                return False, "Formato de hora invalido para el bloqueo."
+
+            if fecha_dt < hoy:
+                return (
+                    False,
+                    f"Fecha invalida: No se puede aplicar un bloqueo para una fecha pasada ({fecha}). "
+                    f"La fecha actual es {hoy.isoformat()}.",
+                )
+
+            if fin_m <= ini_m:
+                return (
+                    False,
+                    f"Rango horario imposible: La hora de termino del bloqueo ({hora_fin_bloqueo}) "
+                    f"debe ser posterior a la hora de inicio ({hora_inicio_bloqueo}).",
+                )
+
+            if fecha_dt == hoy:
+                min_actual = ahora.hour * 60 + ahora.minute
+                if ini_m <= min_actual:
+                    return (
+                        False,
+                        f"Hora imposible: Actualmente son las {ahora.strftime('%H:%M')} del {hoy.isoformat()}; "
+                        f"no se puede programar un bloqueo para las {hora_inicio_bloqueo} porque esa hora ya paso. "
+                        f"Selecciona una hora posterior a las {ahora.strftime('%H:%M')}, una fecha futura, o usa "
+                        f"'Emergencia Llegue Antes' si necesitas ocupar tu estacionamiento de inmediato.",
+                    )
+        else:
+            if hora_a_minutos(hora_fin_bloqueo) <= hora_a_minutos(hora_inicio_bloqueo):
+                return False, "La hora de termino del bloqueo debe ser posterior a la hora de inicio."
 
         bloques_a_bloquear = bloques_en_rango(hora_inicio_bloqueo, hora_fin_bloqueo)
         actuales = set(est.lista_bloques_bloqueados)
-        actuales.update(bloques_a_bloquear)
         if es_emergencia_llegue_antes:
             est.bloques_bloqueados = "TODO"
             est.estado_actual = "BLOQUEADO"
         else:
+            actuales.update(f"{fecha}@{b}" for b in bloques_a_bloquear)
             est.bloques_bloqueados = ",".join(sorted(actuales))
 
         # Si es emergencia 'Llegue antes', revisar todas las reservas activas de ese lote; si es bloqueo parcial, las de esa fecha

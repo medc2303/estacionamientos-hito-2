@@ -537,6 +537,9 @@ elif usuario_actual.rol == "PROPIETARIO":
     p_m4.metric("Cola Rotacion", "En Recambio" if est_prop.en_recambio else "Prioridad Principal")
     p_m5.metric("Mis Ingresos (60%)", f"${est_prop.ingresos_acumulados:,}")
 
+    if "prop_flash_ok" in st.session_state:
+        st.success(st.session_state.pop("prop_flash_ok"))
+
     tab_pr1, tab_pr2, tab_pr3, tab_pr4 = st.tabs([
         "Liberar o Bloquear Horario",
         "Emergencia Llegue Antes",
@@ -545,21 +548,41 @@ elif usuario_actual.rol == "PROPIETARIO":
     ])
 
     with tab_pr1:
+        if est_prop.bloques_bloqueados:
+            st.info(f"Bloqueos activos en {est_prop.id_estacionamiento}: {est_prop.bloques_bloqueados}")
+
         if st.button("Liberar y habilitar mi estacionamiento", key="btn_prop_lib"):
             ok_p, msg_p = motor.propietario_liberar_estacionamiento(est_prop.id_estacionamiento, limpiar_bloqueos=True)
             if ok_p:
-                st.success(msg_p)
+                st.session_state["prop_flash_ok"] = msg_p
+                st.rerun()
             else:
                 st.error(msg_p)
 
         st.divider()
+        min_ahora_p = ahora_chile.hour * 60 + ahora_chile.minute
+        if min_ahora_p < 22 * 60:
+            fecha_bloq_def = ahora_chile.date()
+            prox_b_m = min(22 * 60 + 30, ((min_ahora_p // 30) + 1) * 30)
+            h_ini_b_def = f"{prox_b_m // 60:02d}:{prox_b_m % 60:02d}"
+            fin_b_m = min(23 * 60 + 30, prox_b_m + 60)
+            h_fin_b_def = f"{fin_b_m // 60:02d}:{fin_b_m % 60:02d}"
+        else:
+            fecha_bloq_def = ahora_chile.date() + timedelta(days=1)
+            h_ini_b_def = "10:00"
+            h_fin_b_def = "13:00"
+
+        idx_bi = BLOQUES_30_MIN.index(h_ini_b_def) if h_ini_b_def in BLOQUES_30_MIN else 8
+        idx_bf = BLOQUES_30_MIN.index(h_fin_b_def) if h_fin_b_def in BLOQUES_30_MIN else 14
+
         b_c1, b_c2, b_c3 = st.columns(3)
         with b_c1:
-            f_bloq = st.date_input("Fecha a bloquear", value=ahora_chile.date(), key="prop_f_bloq")
+            f_bloq = st.date_input("Fecha a bloquear", value=fecha_bloq_def, key="prop_f_bloq")
+            st.caption(f"Hora actual verificada: {ahora_chile.strftime('%Y-%m-%d %H:%M')}")
         with b_c2:
-            h_ini_b = st.selectbox("Hora inicio bloqueo", BLOQUES_30_MIN, index=8, key="prop_hi_bloq")
+            h_ini_b = st.selectbox("Hora inicio bloqueo", BLOQUES_30_MIN, index=idx_bi, key="prop_hi_bloq")
         with b_c3:
-            h_fin_b = st.selectbox("Hora termino bloqueo", BLOQUES_30_MIN, index=14, key="prop_hf_bloq")
+            h_fin_b = st.selectbox("Hora termino bloqueo", BLOQUES_30_MIN, index=idx_bf, key="prop_hf_bloq")
 
         if st.button("Aplicar bloqueo horario", key="btn_prop_bloq"):
             ok_b, msg_b = motor.propietario_bloquear_o_llegue_antes(
@@ -570,7 +593,8 @@ elif usuario_actual.rol == "PROPIETARIO":
                 es_emergencia_llegue_antes=False,
             )
             if ok_b:
-                st.success(msg_b)
+                st.session_state["prop_flash_ok"] = msg_b
+                st.rerun()
             else:
                 st.error(msg_b)
 
@@ -594,7 +618,8 @@ elif usuario_actual.rol == "PROPIETARIO":
                 es_emergencia_llegue_antes=True,
             )
             if ok_e:
-                st.success(msg_e)
+                st.session_state["prop_flash_ok"] = msg_e
+                st.rerun()
             else:
                 st.error(msg_e)
 
@@ -608,7 +633,8 @@ elif usuario_actual.rol == "PROPIETARIO":
         if st.button("Confirmar disponibilidad semanal", type="primary", key="btn_prop_sem"):
             ok_s, msg_s = motor.propietario_confirmar_semana_mixta(est_prop.id_estacionamiento, nuevo_perfil=nuevo_perf)
             if ok_s:
-                st.success(msg_s)
+                st.session_state["prop_flash_ok"] = msg_s
+                st.rerun()
             else:
                 st.warning(msg_s)
 
