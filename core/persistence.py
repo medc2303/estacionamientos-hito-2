@@ -1,5 +1,11 @@
 """
 Gestor de Persistencia Hibrida (CSV Local + Bot de Google Cloud / Google Sheets API / Apps Script).
+Incluye persistencia de:
+- estacionamientos.csv
+- reservas.csv (con origen_dato y usuario_cliente)
+- historial_eventos.csv (con origen_dato)
+- usuarios.csv (cuentas por rol: CLIENTE, PROPIETARIO, PORTERIA, ADMIN)
+- config_sistema.csv
 """
 
 from __future__ import annotations
@@ -9,7 +15,7 @@ import os
 import urllib.request
 from typing import Dict, List, Optional, Tuple, Any
 from core.models import Estacionamiento, Reserva, EventoHistorial
-from core.seed_data import generar_semilla_inicial
+from core.seed_data import generar_semilla_inicial, obtener_ahora_chile
 
 
 CODIGO_APPS_SCRIPT_BOT = """function doPost(e) {
@@ -189,7 +195,7 @@ class GoogleSheetsBotManager:
             sh = hojas[0]
             self.sheet_url = sh.url
             return sh
-        sh = client.create("SIGE_Estacionamientos_Hito2")
+        sh = client.create("SIGE_Estacionamientos_EntregaFinal")
         self.sheet_url = sh.url
         return sh
 
@@ -242,7 +248,7 @@ class GoogleSheetsBotManager:
                     ws = sh.add_worksheet(
                         title=titulo_hoja,
                         rows=max(100, len(filas) + 20),
-                        cols=max(25, len(filas[0]) + 2),
+                        cols=max(28, len(filas[0]) + 2),
                     )
                 ws.update(filas)
 
@@ -314,6 +320,7 @@ class GestorPersistenciaCSV:
         "estacionamientos.csv",
         "reservas.csv",
         "historial_eventos.csv",
+        "usuarios.csv",
         "config_sistema.csv",
     ]
 
@@ -323,25 +330,46 @@ class GestorPersistenciaCSV:
         self.est_csv = os.path.join(self.data_dir, "estacionamientos.csv")
         self.res_csv = os.path.join(self.data_dir, "reservas.csv")
         self.evt_csv = os.path.join(self.data_dir, "historial_eventos.csv")
+        self.usr_csv = os.path.join(self.data_dir, "usuarios.csv")
         self.cfg_csv = os.path.join(self.data_dir, "config_sistema.csv")
         self.bot_google = GoogleSheetsBotManager(self.data_dir)
 
-    def inicializar_si_no_existe(self, forzar_reinicio: bool = False) -> None:
+    def _requiere_migracion_hito3(self) -> bool:
+        if not os.path.exists(self.res_csv):
+            return True
+        try:
+            with open(self.res_csv, mode="r", encoding="utf-8") as f:
+                primera = f.readline()
+            return "origen_dato" not in primera
+        except Exception:
+            return True
+
+    def inicializar_si_no_existe(
+        self, forzar_reinicio: bool = False, escenario: str = "escenario_base"
+    ) -> None:
         existen_locales = (
             os.path.exists(self.est_csv)
             and os.path.exists(self.res_csv)
             and os.path.exists(self.evt_csv)
+            and not self._requiere_migracion_hito3()
         )
         if existen_locales and not forzar_reinicio:
             return
 
         if not forzar_reinicio and self.bot_google.conectado:
             ok, _ = self.bot_google.restaurar_sheets_a_csv(self.ARCHIVOS_OPERACIONALES)
-            if ok and os.path.exists(self.est_csv):
+            if ok and os.path.exists(self.est_csv) and not self._requiere_migracion_hito3():
                 return
 
-        estacionamientos, reservas, eventos = generar_semilla_inicial(self.data_dir, theta=0.80)
-        config = {"theta": "0.80", "fecha_operacion_actual": "2026-08-28"}
+        estacionamientos, reservas, eventos = generar_semilla_inicial(
+            self.data_dir, theta=0.80, escenario=escenario
+        )
+        hoy_str = obtener_ahora_chile().date().isoformat()
+        config = {
+            "theta": "0.80",
+            "fecha_operacion_actual": hoy_str,
+            "escenario_historial": escenario,
+        }
         self.guardar_todo(estacionamientos, reservas, eventos, config)
 
     def guardar_todo(
@@ -366,7 +394,8 @@ class GestorPersistenciaCSV:
             "minutos_reales_usados", "minutos_sobreestadia", "estado", "codigo_qr",
             "tarifa_minuto", "monto_base", "multa_sobreestadia", "compensacion_cliente",
             "monto_total", "pago_propietario_60", "aporte_admin_30", "bono_guardia_5",
-            "ingreso_operacion_5", "estacionamiento_original", "criterio_asignacion", "creada_en"
+            "ingreso_operacion_5", "estacionamiento_original", "criterio_asignacion",
+            "creada_en", "origen_dato", "usuario_cliente",
         ]
         with open(self.res_csv, mode="w", newline="", encoding="utf-8") as f:
             writer = csv.DictWriter(f, fieldnames=campos_res)
@@ -378,7 +407,7 @@ class GestorPersistenciaCSV:
             "id_evento", "fecha_hora_registro", "tipo_evento", "rol_actor",
             "id_estacionamiento", "id_reserva", "propietario", "cliente",
             "fecha_operacion", "hora_inicio", "hora_fin", "estado_resultante",
-            "valor_operacion", "detalle"
+            "valor_operacion", "detalle", "origen_dato",
         ]
         with open(self.evt_csv, mode="w", newline="", encoding="utf-8") as f:
             writer = csv.DictWriter(f, fieldnames=campos_evt)
@@ -457,6 +486,8 @@ class GestorPersistenciaCSV:
                             estacionamiento_original=row.get("estacionamiento_original", ""),
                             criterio_asignacion=row.get("criterio_asignacion", ""),
                             creada_en=row.get("creada_en", ""),
+                            origen_dato=row.get("origen_dato", "FICTICIO_SIMULADO") or "FICTICIO_SIMULADO",
+                            usuario_cliente=row.get("usuario_cliente", ""),
                         )
                     )
 
@@ -481,10 +512,16 @@ class GestorPersistenciaCSV:
                             estado_resultante=row["estado_resultante"],
                             valor_operacion=int(float(row.get("valor_operacion", 0))),
                             detalle=row["detalle"],
+                            origen_dato=row.get("origen_dato", "FICTICIO_SIMULADO") or "FICTICIO_SIMULADO",
                         )
                     )
 
-        config: Dict[str, str] = {"theta": "0.80", "fecha_operacion_actual": "2026-08-28"}
+        hoy_str = obtener_ahora_chile().date().isoformat()
+        config: Dict[str, str] = {
+            "theta": "0.80",
+            "fecha_operacion_actual": hoy_str,
+            "escenario_historial": "escenario_base",
+        }
         if os.path.exists(self.cfg_csv):
             with open(self.cfg_csv, mode="r", encoding="utf-8") as f:
                 reader = csv.reader(f)

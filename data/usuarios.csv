@@ -1,0 +1,10 @@
+username,password_hash,rol,nombre_completo,id_estacionamiento,patente_vehiculo,creado_en
+admin,sha256:240be518fabd2724ddb6f04eeb1da5967448d7e831c08c8fa822809f74c720a9,ADMIN,Administracion Edificio Puerto Montt,-,-,2026-11-02 08:00:00
+porteria,sha256:02a6671f67c28d98dacbd1e465e44f59f1536aab22b46129ad085b8f50f33939,PORTERIA,Guardia Control de Acceso Porteria,-,-,2026-11-02 08:00:00
+cliente_demo,sha256:060bf86afe2d1d9b11d13fd2210fe4c47ab0aa531c6bc292c17c0ba598ef1442,CLIENTE,Carolina Mansilla,-,BCDF-91,2026-11-02 08:00:00
+jorge_santana,sha256:060bf86afe2d1d9b11d13fd2210fe4c47ab0aa531c6bc292c17c0ba598ef1442,CLIENTE,Jorge Santana,-,GHTR-19,2026-11-02 08:00:00
+claudio_e01,sha256:77832bd033aa7f9b8b11adf2e94c927046389c9e28bd2d5d9c0c6061ba5071db,PROPIETARIO,Claudio Gonzalez,E01,-,2026-11-02 08:00:00
+sebastian_e02,sha256:77832bd033aa7f9b8b11adf2e94c927046389c9e28bd2d5d9c0c6061ba5071db,PROPIETARIO,Sebastian Aro,E02,-,2026-11-02 08:00:00
+martin_e03,sha256:77832bd033aa7f9b8b11adf2e94c927046389c9e28bd2d5d9c0c6061ba5071db,PROPIETARIO,Martin Diaz,E03,-,2026-11-02 08:00:00
+matias_e04,sha256:77832bd033aa7f9b8b11adf2e94c927046389c9e28bd2d5d9c0c6061ba5071db,PROPIETARIO,Matias Soto,E04,-,2026-11-02 08:00:00
+martina_e18,sha256:77832bd033aa7f9b8b11adf2e94c927046389c9e28bd2d5d9c0c6061ba5071db,PROPIETARIO,Martina Torres,E18,-,2026-11-02 08:00:00

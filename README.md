@@ -1,49 +1,49 @@
-# 🅿️ SIGE — Gestión Eficiente de Estacionamientos (Entrega 2)
+# SIGE — Sistema Inteligente de Gestion Eficiente de Estacionamientos (Entrega Final)
 
-[![Open in Streamlit](https://static.streamlit.io/badges/streamlit_badge_black_white.svg)](https://share.streamlit.io/deploy?repository=medc2303/estacionamientos-hito-2&branch=main&mainModule=app.py)
+[![Open in Streamlit](https://static.streamlit.io/badges/streamlit_badge_black_white.svg)](https://medc2303-estacionamientos-hito-2-app-lxg4yv.streamlit.app/)
 
-Prototipo funcional en **Python + Streamlit** desarrollado para la **Entrega 2 del Hito Evaluativo Integrativo** (*Gestión Eficiente de Estacionamientos en Edificio Residencial de Puerto Montt*).
+Sistema integral en **Python + Streamlit** correspondiente a la **Entrega Final (Producto 3: Dashboard Dinamico + Prototipo Operacional)** del Hito Evaluativo Integrativo (*Gestion Eficiente de Estacionamientos en Edificio Residencial de Puerto Montt*).
 
-* **Integrantes:** Claudio González, Sebastián Aro, Martín Díaz, Matías Soto
+* **Integrantes:** Claudio Gonzalez, Sebastian Aro, Martin Diaz, Matias Soto
 * **Docente:** Manuel Reveco
 
 ---
 
-## 🎯 Funcionalidades Implementadas (6 Principales)
+## Novedades de la Entrega Final (Producto 3)
 
-| Rol | Tipo | Funcionalidad | Reglas de Negocio Aplicadas |
+1. **Autenticacion y Cuentas por Rol en CSV (`data/usuarios.csv`):**
+   * Inicio de sesion obligatorio y formulario de creacion de cuentas al inicio.
+   * Separacion completa de funcionalidades segun el usuario autenticado: **`CLIENTE`**, **`PROPIETARIO`**, **`PORTERIA`** y **`ADMIN`**.
+2. **Validacion Estricta de Fechas y Horas Imposibles:**
+   * Verifica la hora real de Chile (`America/Santiago`) e impide con mensajes claros de error crear reservas en fechas pasadas o en horas que ya transcurrieron dentro del dia actual (ej. intentar reservar a las `20:15` siendo las `21:15`).
+3. **Tickets de Ingreso con Codigo QR Real (ISO/IEC 18004) y Escaneo Optico en Porteria:**
+   * Cada reserva genera un Ticket PNG descargable con un codigo QR estandar Reed-Solomon real.
+   * Desde la cuenta **`PORTERIA`** (`porteria` / `porteria123`), el guardia escanea el ticket mediante camara web o archivo de imagen (`cv2.QRCodeDetector`) para ejecutar **Check-in** y **Check-out** con cobro exacto por minuto (Ley N 20.967).
+4. **Dashboard Operacional y Economico Dinamico (`core/dashboard.py`):**
+   * **5 KPIs formales** (Utilizacion de capacidad ofrecida, Ingresos Ley 20.967, Duracion promedio de estadias, Tasa de cancelacion y Frecuencia de contingencias) con formula, unidad, numerador, denominador y fuente.
+   * **3 graficos interactivos Altair** y filtros por periodo, origen del dato (`FICTICIO_*` vs `OPERACION_VIVO`), perfil de propietario y estado.
+   * **Modulo de Prueba Antes / Despues** en tiempo real con interpretacion ejecutiva automatica.
+   * **Carga en caliente de otros Historiales Ficticios en CSV** (incluye 3 escenarios listos en `data/historiales_ficticios/`).
+
+---
+
+## Cuentas Predeterminadas para Pruebas (`data/usuarios.csv`)
+
+| Rol | Usuario | Contrasena | Proposito |
 | :--- | :--- | :--- | :--- |
-| **Propietario** | **Obligatoria** | **Liberar y bloquear estacionamiento (+ Botón *«¡Llegué antes!»* F2)** | Mantiene prioridad absoluta del dueño (`RN01`). Si bloquea un horario con reserva vigente, el sistema la reasigna automáticamente a un **Estacionamiento de Recambio** o compensa al cliente. |
-| **Propietario** | **Propia (F1)** | **Confirmar disponibilidad semanal mixta con 1 clic y perfil de regularidad** | Cruza los 720 registros del Hito 1 con el umbral $\theta = 0,80$ y aplica margen de seguridad de **30 min** (puntual $<1,5\text{ h}$) o **60 min** (irregular $\ge 1,5\text{ h}$). |
-| **Cliente** | **Obligatoria (F4)** | **Reservar por rango horario (asignación automática) y Cancelar / Liberar anticipadamente** | Asignación ciega con **Rotación Equitativa y Cola de Recambio**: premia a los dueños con mayor disponibilidad y, una vez elegido un lote, baja su prioridad pasándolo a **Recambio** para que todos los estacionamientos se ocupen equitativamente. |
-| **Cliente** | **Propia (F5 + F10)** | **Acceso QR en Portería (Check-in / Check-out) y Cobro Ley N° 20.967** | Escaneo de código QR al entrar y salir, cobro exacto por minuto real usado (**\$25/min** sin redondeo), recargo $\times 5$ (**\$125/min**) en sobreestadía y reparto **60% Dueño / 30% Comunidad / 5% Guardia / 5% Operación**. |
-| **Administrador** | **Obligatoria (F6 + F9)** | **Mapa de Ocupación en Vivo y Asignar / Reasignar estacionamientos** | Cuadrícula en vivo de los 50 estacionamientos (`E01`–`E50`) y reasignación manual o por contingencia validando cero superposición (`RN02`) y margen de seguridad. |
-| **Administrador** | **Propia (F7 + F8)** | **Gestión de Alertas de Sobreestadía ($\times 5$) y Calibración del Motor ($\theta$)** | Declaración/liquidación de excesos de tiempo y ajuste en vivo del umbral $\theta$ ($0,60$ a $0,95$, Tabla 5.1) sobre los 50 estacionamientos. |
+| **ADMIN** | `admin` | `admin123` | Dashboard Dinamico Entrega 3, Mapa 50 lotes, Reasignacion, Sobreestadia, Theta y CSV |
+| **PORTERIA** | `porteria` | `porteria123` | Escaneo optico real de Tickets QR (Camara o Imagen PNG) para Check-in / Check-out |
+| **CLIENTE** | `cliente_demo` | `cli123` | Reservas con validacion horaria, descarga de Ticket QR PNG y cancelacion/liberacion |
+| **PROPIETARIO** | `sebastian_e02` | `prop123` | Gestion exclusiva de `E02` (Liberar/Bloquear, Emergencia «Llegue antes», Semana mixta) |
+| **PROPIETARIO** | `claudio_e01` / `martin_e03` / `matias_e04` | `prop123` | Cuentas individuales de propietarios para demostracion grupal |
 
 ---
 
-## 💾 Persistencia Dual: Archivos CSV (`RT03`/`RT04`) + Bot de Google Cloud
+## Ejecucion Local
 
-1. **Archivos CSV Locales (`data/`):**
-   * `data/estacionamientos.csv`: Estado actual de los 50 lotes (`E01`–`E50`), propietario, confiabilidad, margen (30/60 min), contador de usos y estado en la **Cola de Recambio (`en_recambio`)**.
-   * `data/reservas.csv`: Reservas confirmadas, en curso, finalizadas, reasignadas y canceladas con su desglose financiero 60/30/5/5.
-   * `data/historial_eventos.csv`: Bitácora histórica completa con fecha y hora para construir el Dashboard de KPIs de la **Entrega 3**.
-   * `data/dataset_historico_hito1.csv`: Los 720 registros originales del Hito 1 (15.289 bloques libres).
-2. **Bot de Google Cloud (`Service Account` + `Google Sheets API`):**
-   * En la pestaña **📊 4. Datos CSV y Bot Google** (o mediante `st.secrets` en Streamlit Cloud) puedes vincular el JSON de tu cuenta de servicio de Google Cloud para respaldar y restaurar automáticamente los 4 archivos CSV en una hoja de **Google Sheets**.
-
----
-
-## 🚀 Ejecución Local y Despliegue en GitHub + Streamlit Cloud
-
-### Ejecución Local
-Haz doble clic en **`iniciar.bat`** o ejecuta en terminal:
 ```bash
 pip install -r requirements.txt
 streamlit run app.py
 ```
 
-### Despliegue en Streamlit Community Cloud
-1. Sube este repositorio a GitHub con el nombre **`estacionamientos-hito-2`**.
-2. Entra a **[share.streamlit.io](https://share.streamlit.io)**, selecciona el repositorio `estacionamientos-hito-2`, rama `main` y archivo principal `app.py`.
-3. *(Opcional)* En **App Settings → Secrets**, pega las credenciales de tu Bot de Google siguiendo la plantilla `.streamlit/secrets.toml.example`.
+Para revisar los detalles metodologicos, formulas, denominadores, limitaciones y el guion de 20 minutos para la presentacion, consulta [ANEXO_TECNICO_ENTREGA_FINAL.md](./ANEXO_TECNICO_ENTREGA_FINAL.md).

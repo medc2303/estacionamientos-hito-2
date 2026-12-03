@@ -1,20 +1,46 @@
+"""
+Aplicacion Web SIGE — Sistema Inteligente de Gestion de Estacionamientos (Entrega Final - Hito 3)
+Integra:
+- Autenticacion obligatoria por cuenta y contrasena almacenada en data/usuarios.csv.
+- Separacion estricta de vistas por rol: CLIENTE, PROPIETARIO, PORTERIA y ADMIN.
+- Validacion horaria en tiempo real (zona horaria Chile) que bloquea fechas y horas pasadas/imposibles.
+- Generacion de Ticket PNG con Codigo QR Real (ISO/IEC 18004) y escaneo optico real en Porteria (OpenCV).
+- Producto 3: Dashboard Operacional y Economico Dinamico (5 KPIs, 3 graficos, filtros, prueba Antes/Despues y carga de otros historiales ficticios en CSV).
+"""
+
 from __future__ import annotations
+from datetime import timedelta
 import os
 import pandas as pd
 import streamlit as st
 
+from core.auth import ROLES_VALIDOS
+from core.dashboard import renderizar_dashboard_entrega3
 from core.engine import (
     MotorSIGE,
     BLOQUES_30_MIN,
     hora_a_minutos,
 )
+from core.models import Usuario
+from core.qr_utils import (
+    generar_ticket_ingreso_png,
+    decodificar_qr_desde_bytes,
+)
+from core.seed_data import obtener_ahora_chile
 
 st.set_page_config(
-    page_title="SIGE - Hito 2",
+    page_title="SIGE - Entrega Final (Dashboard y Gestion QR)",
     layout="wide",
 )
 
 DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
+
+HORAS_15_MIN = [
+    f"{h:02d}:{m:02d}"
+    for h in range(6, 24)
+    for m in (0, 15, 30, 45)
+    if not (h == 23 and m == 45)
+]
 
 
 def obtener_motor() -> MotorSIGE:
@@ -23,307 +49,621 @@ def obtener_motor() -> MotorSIGE:
     return st.session_state["motor_sige"]
 
 
-def generar_qr_svg(texto_qr: str, size: int = 150) -> str:
-    n = 21
-    grid = [[0 for _ in range(n)] for _ in range(n)]
-
-    def dibujar_finder(r0: int, c0: int) -> None:
-        for r in range(7):
-            for c in range(7):
-                if r in (0, 6) or c in (0, 6) or (2 <= r <= 4 and 2 <= c <= 4):
-                    grid[r0 + r][c0 + c] = 1
-
-    dibujar_finder(0, 0)
-    dibujar_finder(0, n - 7)
-    dibujar_finder(n - 7, 0)
-
-    semilla = sum((i + 1) * ord(ch) for i, ch in enumerate(texto_qr))
-    for r in range(n):
-        for c in range(n):
-            if (r < 8 and c < 8) or (r < 8 and c >= n - 8) or (r >= n - 8 and c < 8):
-                continue
-            semilla = (semilla * 1103515245 + 12345) & 0x7FFFFFFF
-            grid[r][c] = 1 if (semilla % 11) < 5 else 0
-
-    celda = size / n
-    rects = []
-    for r in range(n):
-        for c in range(n):
-            if grid[r][c] == 1:
-                x = c * celda
-                y = r * celda
-                rects.append(
-                    f'<rect x="{x:.1f}" y="{y:.1f}" width="{celda + 0.4:.1f}" height="{celda + 0.4:.1f}" fill="#000000"/>'
-                )
-    return (
-        f'<svg width="{size}" height="{size}" viewBox="0 0 {size} {size}" '
-        f'style="background:#ffffff;padding:8px;border:1px solid #000000;">'
-        + "".join(rects)
-        + "</svg>"
-    )
-
-
-motor = obtener_motor()
-kpis = motor.obtener_resumen_kpis()
-
-st.title("Sistema de Gestion de Estacionamientos (Hito 2)")
-
-tab_prop, tab_cli, tab_adm, tab_datos = st.tabs([
-    "Propietario",
-    "Cliente",
-    "Administrador",
-    "Datos CSV y Bot Google",
-])
-
-# =============================================================================
-# PESTANA 1: PROPIETARIO
-# =============================================================================
-with tab_prop:
-    opciones_est = [
-        f"{e.id_estacionamiento} - {e.propietario} ({e.departamento}) [{e.estado_actual}]"
-        for e in motor.estacionamientos
-    ]
-    seleccion_prop = st.selectbox("Estacionamiento", opciones_est, index=1, key="sel_est_prop")
-    spot_id_prop = seleccion_prop.split(" - ")[0]
-    est = motor.obtener_estacionamiento(spot_id_prop)
-
-    p_col1, p_col2, p_col3, p_col4, p_col5 = st.columns(5)
-    p_col1.metric("Estado", est.estado_actual)
-    p_col2.metric("Horario Ofrecido", f"{est.hora_inicio_ofrecida} - {est.hora_fin_ofrecida}")
-    p_col3.metric("Perfil / Margen", f"{est.perfil_regularidad} ({est.margen_seguridad_min}m)")
-    p_col4.metric("Cola Rotacion", "En Recambio" if est.en_recambio else "Prioridad Principal")
-    p_col5.metric("Ingresos Acumulados", f"${est.ingresos_acumulados:,}")
-
-    sub_prop1, sub_prop2, sub_prop3 = st.tabs([
-        "Liberar o Bloquear",
-        "Emergencia Llegue Antes",
-        "Confirmar Semana y Perfil",
+def renderizar_panel_porteria_qr(motor: MotorSIGE, prefijo_key: str = "port") -> None:
+    """Interfaz del usuario de Porteria para escanear opticamente Tickets QR reales."""
+    sub_p1, sub_p2, sub_p3 = st.tabs([
+        "Escanear Ticket QR (Archivo de Imagen)",
+        "Escanear Ticket QR (Camara en Vivo)",
+        "Reservas Activas y Lector Manual",
     ])
 
-    with sub_prop1:
-        if st.button("Liberar estacionamiento", key="btn_liberar_prop"):
-            ok, msg = motor.propietario_liberar_estacionamiento(est.id_estacionamiento, limpiar_bloqueos=True)
-            if ok:
-                st.success(msg)
-            else:
-                st.error(msg)
+    def _procesar_imagen_escaneada(img_bytes: bytes, fuente_key: str) -> None:
+        ok_qr, payload_leido, res_id_extraido = decodificar_qr_desde_bytes(img_bytes)
+        if not ok_qr:
+            st.error(payload_leido)
+            return
+
+        st.success(f"Codigo QR decodificado exitosamente: `{payload_leido}`")
+        res = motor.obtener_reserva(payload_leido) or motor.obtener_reserva(res_id_extraido)
+        if not res:
+            st.error(f"El codigo escaneado ('{res_id_extraido}') no corresponde a ninguna reserva en reservas.csv.")
+            return
+
+        c_det1, c_det2, c_det3, c_det4 = st.columns(4)
+        c_det1.metric("Reserva", res.id_reserva)
+        c_det2.metric("Estacionamiento", res.id_estacionamiento)
+        c_det3.metric("Patente", res.patente)
+        c_det4.metric("Estado Actual", res.estado)
+
+        st.write(
+            f"Cliente: **{res.cliente}** | Propietario: **{res.propietario}** | "
+            f"Fecha: **{res.fecha}** | Horario reservado: **{res.hora_inicio} - {res.hora_fin}** ({res.duracion_reservada_min} min)"
+        )
+        if res.estacionamiento_original:
+            st.info(
+                f"Aviso de Contingencia: Esta reserva fue reasignada desde {res.estacionamiento_original} "
+                f"al estacionamiento de recambio {res.id_estacionamiento}."
+            )
+
+        b_in, b_out = st.columns(2)
+        with b_in:
+            if st.button(
+                f"Autorizar Check-in (Entrada a {res.id_estacionamiento})",
+                type="primary",
+                use_container_width=True,
+                key=f"{prefijo_key}_in_{fuente_key}_{res.id_reserva}",
+            ):
+                ok_op, msg_op = motor.cliente_procesar_qr_porteria(res.codigo_qr, accion="CHECK_IN")
+                if ok_op:
+                    st.success(msg_op)
+                else:
+                    st.warning(msg_op)
+
+        with b_out:
+            min_estadia = st.number_input(
+                "Minutos reales de estadia (Ley 20.967)",
+                min_value=1,
+                max_value=600,
+                value=int(res.duracion_reservada_min + res.minutos_sobreestadia),
+                step=5,
+                key=f"{prefijo_key}_min_{fuente_key}_{res.id_reserva}",
+            )
+            if st.button(
+                "Registrar Check-out y Liquidar Cobro",
+                use_container_width=True,
+                key=f"{prefijo_key}_out_{fuente_key}_{res.id_reserva}",
+            ):
+                ok_op, msg_op = motor.cliente_procesar_qr_porteria(
+                    res.codigo_qr, accion="CHECK_OUT", minutos_reales=int(min_estadia)
+                )
+                if ok_op:
+                    st.success(msg_op)
+                else:
+                    st.warning(msg_op)
+
+    with sub_p1:
+        archivo_qr = st.file_uploader(
+            "Sube la imagen PNG/JPG del Ticket de Ingreso descargado por el cliente",
+            type=["png", "jpg", "jpeg"],
+            key=f"{prefijo_key}_file_qr",
+        )
+        if archivo_qr is not None:
+            bytes_img = archivo_qr.getvalue()
+            col_vista, col_datos = st.columns([1, 2])
+            with col_vista:
+                st.image(bytes_img, caption="Ticket recibido en Porteria", width=260)
+            with col_datos:
+                _procesar_imagen_escaneada(bytes_img, "upload")
+
+    with sub_p2:
+        activar_cam = st.checkbox("Activar camara web para escanear QR", value=False, key=f"{prefijo_key}_chk_cam")
+        if activar_cam:
+            foto_cam = st.camera_input("Acerca el Ticket QR del telefono o impreso a la camara", key=f"{prefijo_key}_cam")
+            if foto_cam is not None:
+                _procesar_imagen_escaneada(foto_cam.getvalue(), "cam")
+
+    with sub_p3:
+        res_porteria = [
+            r for r in reversed(motor.reservas)
+            if r.estado in ("CONFIRMADA", "EN_CURSO", "SOBREESTADIA")
+        ]
+        if res_porteria:
+            df_port = pd.DataFrame([
+                {
+                    "Reserva": r.id_reserva,
+                    "Lote": r.id_estacionamiento,
+                    "Cliente": r.cliente,
+                    "Patente": r.patente,
+                    "Fecha": r.fecha,
+                    "Horario": f"{r.hora_inicio}-{r.hora_fin}",
+                    "Estado": r.estado,
+                    "Payload QR": r.codigo_qr,
+                }
+                for r in res_porteria
+            ])
+            st.dataframe(df_port, use_container_width=True, hide_index=True)
+        else:
+            st.write("No hay reservas pendientes de ingreso o en curso en este momento.")
 
         st.divider()
+        cod_manual = st.text_input(
+            "Ingreso por lector laser USB o codigo de reserva (ej. RES-1001 o payload SIGE|...)",
+            key=f"{prefijo_key}_txt_manual",
+        )
+        if cod_manual.strip():
+            res_m = motor.obtener_reserva(cod_manual.strip())
+            if res_m:
+                st.write(
+                    f"Reserva encontrada: **{res_m.id_reserva}** | Lote **{res_m.id_estacionamiento}** | "
+                    f"Cliente **{res_m.cliente}** ({res_m.patente}) | Estado **{res_m.estado}**"
+                )
+                m_c1, m_c2 = st.columns(2)
+                with m_c1:
+                    if st.button("Ejecutar Check-in", key=f"{prefijo_key}_man_in"):
+                        ok_m, msg_m = motor.cliente_procesar_qr_porteria(res_m.codigo_qr, accion="CHECK_IN")
+                        if ok_m:
+                            st.success(msg_m)
+                        else:
+                            st.warning(msg_m)
+                with m_c2:
+                    min_m = st.number_input(
+                        "Minutos reales usados",
+                        min_value=1,
+                        max_value=600,
+                        value=int(res_m.duracion_reservada_min),
+                        step=5,
+                        key=f"{prefijo_key}_man_min",
+                    )
+                    if st.button("Ejecutar Check-out", key=f"{prefijo_key}_man_out"):
+                        ok_m, msg_m = motor.cliente_procesar_qr_porteria(
+                            res_m.codigo_qr, accion="CHECK_OUT", minutos_reales=int(min_m)
+                        )
+                        if ok_m:
+                            st.success(msg_m)
+                        else:
+                            st.warning(msg_m)
+            else:
+                st.error("Codigo no encontrado en reservas.csv.")
 
-        b_col1, b_col2 = st.columns(2)
-        with b_col1:
-            h_ini_bloq = st.selectbox("Hora inicio bloqueo", BLOQUES_30_MIN, index=10, key="bloq_ini")
-        with b_col2:
-            h_fin_bloq = st.selectbox("Hora termino bloqueo", BLOQUES_30_MIN, index=16, key="bloq_fin")
 
-        if st.button("Bloquear rango horario", key="btn_bloq_prop"):
-            ok, msg = motor.propietario_bloquear_o_llegue_antes(
-                spot_id=est.id_estacionamiento,
-                fecha=motor.config.get("fecha_operacion_actual", "2026-08-28"),
-                hora_inicio_bloqueo=h_ini_bloq,
-                hora_fin_bloqueo=h_fin_bloq,
+# =============================================================================
+# INICIALIZACION DEL MOTOR Y CONTROL DE SESION DE USUARIO
+# =============================================================================
+motor = obtener_motor()
+ahora_chile = obtener_ahora_chile()
+
+if "usuario_activo" not in st.session_state:
+    st.session_state["usuario_activo"] = None
+
+usuario_actual: Usuario | None = st.session_state["usuario_activo"]
+
+# =============================================================================
+# PANTALLA DE ACCESO: LOGIN Y CREACION DE CUENTAS (ALMACENADAS EN usuarios.csv)
+# =============================================================================
+if usuario_actual is None:
+    st.title("Sistema de Gestion Eficiente de Estacionamientos (SIGE)")
+    st.write(f"Hora actual del sistema (Chile): **{ahora_chile.strftime('%Y-%m-%d %H:%M')}**")
+
+    tab_login, tab_registro = st.tabs([
+        "Iniciar Sesion",
+        "Crear Cuenta Nueva (Registro en CSV)",
+    ])
+
+    with tab_login:
+        col_l1, col_l2 = st.columns([1, 1.2])
+        with col_l1:
+            with st.form("form_login"):
+                in_user = st.text_input("Usuario")
+                in_pass = st.text_input("Contrasena", type="password")
+                enviado = st.form_submit_button("Ingresar al Sistema", type="primary", use_container_width=True)
+                if enviado:
+                    ok_auth, msg_auth, usr_obj = motor.autenticar_usuario(in_user, in_pass)
+                    if ok_auth and usr_obj:
+                        st.session_state["usuario_activo"] = usr_obj
+                        st.rerun()
+                    else:
+                        st.error(msg_auth)
+
+        with col_l2:
+            with st.expander("Cuentas iniciales registradas en data/usuarios.csv (para pruebas y presentacion)", expanded=True):
+                df_cuentas_demo = pd.DataFrame([
+                    {"Rol": "ADMIN", "Usuario": "admin", "Contrasena": "admin123", "Detalle": "Dashboard Entrega 3, Mapa y Gestion Total"},
+                    {"Rol": "PORTERIA", "Usuario": "porteria", "Contrasena": "porteria123", "Detalle": "Escaneo Optico de Ticket QR (Check-in / Check-out)"},
+                    {"Rol": "CLIENTE", "Usuario": "cliente_demo", "Contrasena": "cli123", "Detalle": "Carolina Mansilla (Patente BCDF-91)"},
+                    {"Rol": "CLIENTE", "Usuario": "jorge_santana", "Contrasena": "cli123", "Detalle": "Jorge Santana (Patente GHTR-19)"},
+                    {"Rol": "PROPIETARIO", "Usuario": "claudio_e01", "Contrasena": "prop123", "Detalle": "Claudio Gonzalez (Estacionamiento E01)"},
+                    {"Rol": "PROPIETARIO", "Usuario": "sebastian_e02", "Contrasena": "prop123", "Detalle": "Sebastian Aro (Estacionamiento E02)"},
+                    {"Rol": "PROPIETARIO", "Usuario": "martin_e03", "Contrasena": "prop123", "Detalle": "Martin Diaz (Estacionamiento E03)"},
+                    {"Rol": "PROPIETARIO", "Usuario": "matias_e04", "Contrasena": "prop123", "Detalle": "Matias Soto (Estacionamiento E04)"},
+                ])
+                st.dataframe(df_cuentas_demo, use_container_width=True, hide_index=True)
+
+    with tab_registro:
+        r_col1, r_col2 = st.columns(2)
+        with r_col1:
+            reg_rol = st.selectbox("Tipo de Cuenta / Rol", list(ROLES_VALIDOS), key="reg_rol_sel")
+            reg_nombre = st.text_input("Nombre Completo", key="reg_nom")
+            reg_user = st.text_input("Nombre de Usuario (sin espacios)", key="reg_usr")
+            reg_pass = st.text_input("Contrasena (minimo 4 caracteres)", type="password", key="reg_pwd")
+
+        with r_col2:
+            if reg_rol == "PROPIETARIO":
+                opciones_lotes_reg = [
+                    f"{e.id_estacionamiento} - {e.departamento} (Actual: {e.propietario})"
+                    for e in motor.estacionamientos
+                ]
+                sel_lote_reg = st.selectbox("Estacionamiento de tu propiedad", opciones_lotes_reg, key="reg_spot")
+                reg_spot_id = sel_lote_reg.split(" - ")[0]
+                reg_patente = "-"
+            elif reg_rol == "CLIENTE":
+                reg_patente = st.text_input("Patente del Vehiculo (ej. ABCD-12)", value="", key="reg_pat")
+                reg_spot_id = "-"
+            else:
+                st.write(f"La cuenta con rol **{reg_rol}** tendra acceso directo al modulo operativo correspondiente.")
+                reg_spot_id = "-"
+                reg_patente = "-"
+
+            if st.button("Registrar Cuenta en usuarios.csv e Iniciar Sesion", type="primary", use_container_width=True, key="btn_crear_cuenta"):
+                ok_reg, msg_reg, nuevo_usr = motor.registrar_cuenta_usuario(
+                    username=reg_user,
+                    password=reg_pass,
+                    rol=reg_rol,
+                    nombre_completo=reg_nombre,
+                    id_estacionamiento=reg_spot_id,
+                    patente_vehiculo=reg_patente,
+                )
+                if ok_reg and nuevo_usr:
+                    st.session_state["usuario_activo"] = nuevo_usr
+                    st.success(msg_reg)
+                    st.rerun()
+                else:
+                    st.error(msg_reg)
+
+    st.stop()
+
+
+# =============================================================================
+# ENCABEZADO DE SESION AUTENTICADA (COMUN A TODOS LOS ROLES)
+# =============================================================================
+motor.recargar()
+top_c1, top_c2, top_c3, top_c4 = st.columns([2.4, 1.4, 1.0, 0.9])
+with top_c1:
+    extra_rol = f" | Lote {usuario_actual.id_estacionamiento}" if usuario_actual.rol == "PROPIETARIO" else ""
+    st.markdown(f"### SIGE — Sesion: {usuario_actual.nombre_completo} (`{usuario_actual.rol}`{extra_rol})")
+with top_c2:
+    st.write(f"Reloj sistema (Chile): **{ahora_chile.strftime('%Y-%m-%d %H:%M')}**")
+with top_c3:
+    if st.button("Actualizar en Vivo", use_container_width=True, key="btn_top_refresh"):
+        motor.recargar()
+        st.rerun()
+with top_c4:
+    if st.button("Cerrar Sesion", use_container_width=True, key="btn_top_logout"):
+        st.session_state["usuario_activo"] = None
+        st.rerun()
+
+st.divider()
+
+
+# =============================================================================
+# VISTA EXCLUSIVA ROL 1: CLIENTE
+# =============================================================================
+if usuario_actual.rol == "CLIENTE":
+    tab_c1, tab_c2, tab_c3 = st.tabs([
+        "Reservar Estacionamiento",
+        "Mis Tickets QR de Ingreso",
+        "Cancelar o Liberar Reserva",
+    ])
+
+    with tab_c1:
+        # Proponer horario futuro valido por defecto; si ya paso el horario diurno de hoy, sugerir el proximo dia habil
+        min_ahora = ahora_chile.hour * 60 + ahora_chile.minute
+        if min_ahora < 16 * 60 and ahora_chile.weekday() < 5:
+            fecha_sugerida = ahora_chile.date()
+            prox_bloque_m = ((min_ahora // 30) + 1) * 30
+            prox_bloque_m = max(8 * 60 + 30, prox_bloque_m)
+            h_ini_sug = f"{prox_bloque_m // 60:02d}:{prox_bloque_m % 60:02d}"
+            fin_sug_m = min(17 * 60 + 30, prox_bloque_m + 120)
+            h_fin_sug = f"{fin_sug_m // 60:02d}:{fin_sug_m % 60:02d}"
+        else:
+            fecha_sugerida = ahora_chile.date() + timedelta(days=1)
+            while fecha_sugerida.weekday() >= 5:
+                fecha_sugerida += timedelta(days=1)
+            h_ini_sug = "10:00"
+            h_fin_sug = "12:00"
+
+        idx_ini_sug = HORAS_15_MIN.index(h_ini_sug) if h_ini_sug in HORAS_15_MIN else 16
+        idx_fin_sug = HORAS_15_MIN.index(h_fin_sug) if h_fin_sug in HORAS_15_MIN else 24
+
+        f_col1, f_col2, f_col3 = st.columns(3)
+        with f_col1:
+            nom_cli_in = st.text_input("Cliente", value=usuario_actual.nombre_completo, key="cli_nom_in")
+            pat_default = "" if usuario_actual.patente_vehiculo == "-" else usuario_actual.patente_vehiculo
+            pat_cli_in = st.text_input("Patente del vehiculo", value=pat_default or "BCDF-91", key="cli_pat_in")
+        with f_col2:
+            fecha_res_in = st.date_input(
+                "Fecha de la reserva",
+                value=fecha_sugerida,
+                key="cli_fecha_in",
+            )
+            st.caption(f"Hora actual verificada: {ahora_chile.strftime('%Y-%m-%d %H:%M')}")
+        with f_col3:
+            h_llegada_in = st.selectbox("Hora de llegada", HORAS_15_MIN, index=idx_ini_sug, key="cli_h_ini")
+            h_salida_in = st.selectbox("Hora de salida", HORAS_15_MIN, index=idx_fin_sug, key="cli_h_fin")
+
+        dur_est = hora_a_minutos(h_salida_in) - hora_a_minutos(h_llegada_in)
+        if dur_est > 0:
+            st.write(f"Duracion solicitada: **{dur_est} min** | Tarifa base estimada (Ley 20.967): **${dur_est * 25:,}** ($25/min)")
+        else:
+            st.warning("La hora de salida debe ser posterior a la hora de llegada.")
+
+        if st.button("Confirmar Reserva y Generar Ticket QR Real", type="primary", key="btn_cli_reservar"):
+            ok_r, msg_r, nueva_res = motor.cliente_crear_reserva(
+                cliente=nom_cli_in,
+                patente=pat_cli_in,
+                fecha=fecha_res_in.isoformat(),
+                hora_inicio=h_llegada_in,
+                hora_fin=h_salida_in,
+                usuario_cliente=usuario_actual.username,
+            )
+            if ok_r and nueva_res:
+                st.session_state["ultimo_ticket_cliente"] = nueva_res.id_reserva
+                st.success(msg_r)
+            else:
+                st.error(msg_r)
+
+        if "ultimo_ticket_cliente" in st.session_state:
+            r_recien = motor.obtener_reserva(st.session_state["ultimo_ticket_cliente"])
+            if r_recien:
+                st.divider()
+                st.markdown(f"#### Ticket Emitido: {r_recien.id_reserva} (Estacionamiento {r_recien.id_estacionamiento})")
+                png_bytes = generar_ticket_ingreso_png(
+                    id_reserva=r_recien.id_reserva,
+                    codigo_qr=r_recien.codigo_qr,
+                    cliente=r_recien.cliente,
+                    patente=r_recien.patente,
+                    id_estacionamiento=r_recien.id_estacionamiento,
+                    propietario=r_recien.propietario,
+                    fecha=r_recien.fecha,
+                    hora_inicio=r_recien.hora_inicio,
+                    hora_fin=r_recien.hora_fin,
+                    estado=r_recien.estado,
+                )
+                t_c1, t_c2 = st.columns([1, 1.5])
+                with t_c1:
+                    st.image(png_bytes, width=320)
+                with t_c2:
+                    st.download_button(
+                        f"Descargar Ticket_{r_recien.id_reserva}.png (Para escanear en Porteria)",
+                        data=png_bytes,
+                        file_name=f"Ticket_{r_recien.id_reserva}.png",
+                        mime="image/png",
+                        type="primary",
+                        key=f"dl_recien_{r_recien.id_reserva}",
+                    )
+                    st.write(f"Payload QR real: `{r_recien.codigo_qr}`")
+
+    with tab_c2:
+        mis_reservas = [
+            r for r in reversed(motor.reservas)
+            if r.usuario_cliente == usuario_actual.username
+            or r.cliente.lower() == usuario_actual.nombre_completo.lower()
+        ]
+        if not mis_reservas:
+            st.write("Aun no tienes reservas asociadas a tu cuenta.")
+        else:
+            opciones_mis = [
+                f"{r.id_reserva} | Lote {r.id_estacionamiento} | {r.fecha} ({r.hora_inicio}-{r.hora_fin}) [{r.estado}]"
+                for r in mis_reservas
+            ]
+            sel_mi_qr = st.selectbox("Selecciona una reserva para ver o descargar su Ticket QR", opciones_mis, key="sel_mi_ticket")
+            id_mi_qr = sel_mi_qr.split(" | ")[0]
+            r_sel_qr = motor.obtener_reserva(id_mi_qr)
+            if r_sel_qr:
+                png_ticket = generar_ticket_ingreso_png(
+                    id_reserva=r_sel_qr.id_reserva,
+                    codigo_qr=r_sel_qr.codigo_qr,
+                    cliente=r_sel_qr.cliente,
+                    patente=r_sel_qr.patente,
+                    id_estacionamiento=r_sel_qr.id_estacionamiento,
+                    propietario=r_sel_qr.propietario,
+                    fecha=r_sel_qr.fecha,
+                    hora_inicio=r_sel_qr.hora_inicio,
+                    hora_fin=r_sel_qr.hora_fin,
+                    estado=r_sel_qr.estado,
+                )
+                q_c1, q_c2 = st.columns([1, 1.5])
+                with q_c1:
+                    st.image(png_ticket, width=330)
+                with q_c2:
+                    st.write(f"Reserva: **{r_sel_qr.id_reserva}**")
+                    st.write(f"Estacionamiento asignado: **{r_sel_qr.id_estacionamiento}** ({r_sel_qr.propietario})")
+                    st.write(f"Fecha y horario: **{r_sel_qr.fecha} | {r_sel_qr.hora_inicio} a {r_sel_qr.hora_fin}**")
+                    st.write(f"Estado actual: **{r_sel_qr.estado}** | Monto: **${r_sel_qr.monto_total:,}**")
+                    st.write(f"Codigo QR ISO/IEC 18004: `{r_sel_qr.codigo_qr}`")
+                    st.download_button(
+                        f"Descargar Ticket_{r_sel_qr.id_reserva}.png",
+                        data=png_ticket,
+                        file_name=f"Ticket_{r_sel_qr.id_reserva}.png",
+                        mime="image/png",
+                        type="primary",
+                        key=f"dl_hist_{r_sel_qr.id_reserva}",
+                    )
+
+    with tab_c3:
+        mis_activas = [
+            r for r in motor.reservas
+            if r.estado in ("CONFIRMADA", "EN_CURSO")
+            and (
+                r.usuario_cliente == usuario_actual.username
+                or r.cliente.lower() == usuario_actual.nombre_completo.lower()
+            )
+        ]
+        if not mis_activas:
+            st.write("No tienes reservas en estado CONFIRMADA o EN_CURSO para cancelar o liberar.")
+        else:
+            op_act = [
+                f"{r.id_reserva} | {r.id_estacionamiento} | {r.fecha} ({r.hora_inicio}-{r.hora_fin}) [{r.estado}]"
+                for r in mis_activas
+            ]
+            sel_act = st.selectbox("Reserva activa", op_act, key="sel_cli_act")
+            r_act_obj = motor.obtener_reserva(sel_act.split(" | ")[0])
+            if r_act_obj:
+                cc1, cc2 = st.columns(2)
+                with cc1:
+                    if st.button("Cancelar reserva sin costo", use_container_width=True, key="btn_cli_canc"):
+                        ok_c, msg_c = motor.cliente_cancelar_o_liberar_reserva(r_act_obj.id_reserva, None)
+                        if ok_c:
+                            st.success(msg_c)
+                        else:
+                            st.warning(msg_c)
+                with cc2:
+                    min_uso_ant = st.number_input(
+                        "Minutos efectivos usados",
+                        min_value=5,
+                        max_value=max(10, r_act_obj.duracion_reservada_min),
+                        value=max(15, r_act_obj.duracion_reservada_min // 2),
+                        step=5,
+                        key="num_cli_lib_ant",
+                    )
+                    if st.button("Liberar anticipadamente (Cobro al minuto)", use_container_width=True, key="btn_cli_lib"):
+                        ok_l, msg_l = motor.cliente_cancelar_o_liberar_reserva(
+                            r_act_obj.id_reserva, minutos_usados_si_anticipada=int(min_uso_ant)
+                        )
+                        if ok_l:
+                            st.success(msg_l)
+                        else:
+                            st.warning(msg_l)
+
+
+# =============================================================================
+# VISTA EXCLUSIVA ROL 2: PORTERIA (INGRESO Y ESCANEO QR REAL)
+# =============================================================================
+elif usuario_actual.rol == "PORTERIA":
+    st.subheader("Control de Acceso en Porteria — Lector de Tickets QR")
+    renderizar_panel_porteria_qr(motor, prefijo_key="porteria_rol")
+
+
+# =============================================================================
+# VISTA EXCLUSIVA ROL 3: PROPIETARIO
+# =============================================================================
+elif usuario_actual.rol == "PROPIETARIO":
+    spot_prop_id = usuario_actual.id_estacionamiento if usuario_actual.id_estacionamiento != "-" else "E01"
+    est_prop = motor.obtener_estacionamiento(spot_prop_id) or motor.estacionamientos[0]
+
+    p_m1, p_m2, p_m3, p_m4, p_m5 = st.columns(5)
+    p_m1.metric("Mi Estacionamiento", f"{est_prop.id_estacionamiento} ({est_prop.departamento})")
+    p_m2.metric("Estado Actual", est_prop.estado_actual)
+    p_m3.metric("Horario Ofrecido", f"{est_prop.hora_inicio_ofrecida} - {est_prop.hora_fin_ofrecida}")
+    p_m4.metric("Cola Rotacion", "En Recambio" if est_prop.en_recambio else "Prioridad Principal")
+    p_m5.metric("Mis Ingresos (60%)", f"${est_prop.ingresos_acumulados:,}")
+
+    tab_pr1, tab_pr2, tab_pr3, tab_pr4 = st.tabs([
+        "Liberar o Bloquear Horario",
+        "Emergencia Llegue Antes",
+        "Confirmar Semana y Perfil",
+        "Historial de Uso de Mi Lote",
+    ])
+
+    with tab_pr1:
+        if st.button("Liberar y habilitar mi estacionamiento", key="btn_prop_lib"):
+            ok_p, msg_p = motor.propietario_liberar_estacionamiento(est_prop.id_estacionamiento, limpiar_bloqueos=True)
+            if ok_p:
+                st.success(msg_p)
+            else:
+                st.error(msg_p)
+
+        st.divider()
+        b_c1, b_c2, b_c3 = st.columns(3)
+        with b_c1:
+            f_bloq = st.date_input("Fecha a bloquear", value=ahora_chile.date(), key="prop_f_bloq")
+        with b_c2:
+            h_ini_b = st.selectbox("Hora inicio bloqueo", BLOQUES_30_MIN, index=8, key="prop_hi_bloq")
+        with b_c3:
+            h_fin_b = st.selectbox("Hora termino bloqueo", BLOQUES_30_MIN, index=14, key="prop_hf_bloq")
+
+        if st.button("Aplicar bloqueo horario", key="btn_prop_bloq"):
+            ok_b, msg_b = motor.propietario_bloquear_o_llegue_antes(
+                spot_id=est_prop.id_estacionamiento,
+                fecha=f_bloq.isoformat(),
+                hora_inicio_bloqueo=h_ini_b,
+                hora_fin_bloqueo=h_fin_b,
                 es_emergencia_llegue_antes=False,
             )
-            if ok:
-                st.success(msg)
+            if ok_b:
+                st.success(msg_b)
             else:
-                st.error(msg)
+                st.error(msg_b)
 
-    with sub_prop2:
-        res_en_lote = [
+    with tab_pr2:
+        res_en_mi_lote = [
             r for r in motor.reservas
-            if r.id_estacionamiento == est.id_estacionamiento
+            if r.id_estacionamiento == est_prop.id_estacionamiento
             and r.estado in ("CONFIRMADA", "EN_CURSO", "SOBREESTADIA")
         ]
-        if res_en_lote:
-            st.dataframe(pd.DataFrame([r.to_dict() for r in res_en_lote]), use_container_width=True)
+        if res_en_mi_lote:
+            st.dataframe(pd.DataFrame([r.to_dict() for r in res_en_mi_lote]), use_container_width=True, hide_index=True)
         else:
-            st.write("Sin reservas activas en este estacionamiento.")
+            st.write("Actualmente no hay reservas activas ocupando tu estacionamiento.")
 
-        if st.button("Llegue antes (Reclamar mi estacionamiento ahora)", key="btn_llegue_antes"):
-            ok, msg = motor.propietario_bloquear_o_llegue_antes(
-                spot_id=est.id_estacionamiento,
-                fecha=motor.config.get("fecha_operacion_actual", "2026-08-28"),
+        if st.button("Llegue antes (Recuperar mi estacionamiento de inmediato)", type="primary", key="btn_prop_emerg"):
+            ok_e, msg_e = motor.propietario_bloquear_o_llegue_antes(
+                spot_id=est_prop.id_estacionamiento,
+                fecha=ahora_chile.date().isoformat(),
                 hora_inicio_bloqueo="06:00",
                 hora_fin_bloqueo="23:30",
                 es_emergencia_llegue_antes=True,
             )
-            if ok:
-                st.success(msg)
+            if ok_e:
+                st.success(msg_e)
             else:
-                st.error(msg)
+                st.error(msg_e)
 
-    with sub_prop3:
-        nuevo_perfil = st.selectbox(
-            "Perfil de regularidad",
+    with tab_pr3:
+        nuevo_perf = st.selectbox(
+            "Perfil de regularidad y margen de seguridad",
             ["PUNTUAL", "IRREGULAR"],
-            index=0 if est.perfil_regularidad == "PUNTUAL" else 1,
-            key="sel_perfil_prop",
+            index=0 if est_prop.perfil_regularidad == "PUNTUAL" else 1,
+            key="sel_prop_perf",
         )
-        if st.button("Confirmar disponibilidad semanal", key="btn_conf_sem"):
-            ok, msg = motor.propietario_confirmar_semana_mixta(est.id_estacionamiento, nuevo_perfil=nuevo_perfil)
-            if ok:
-                st.success(msg)
+        if st.button("Confirmar disponibilidad semanal", type="primary", key="btn_prop_sem"):
+            ok_s, msg_s = motor.propietario_confirmar_semana_mixta(est_prop.id_estacionamiento, nuevo_perfil=nuevo_perf)
+            if ok_s:
+                st.success(msg_s)
             else:
-                st.warning(msg)
+                st.warning(msg_s)
 
-# =============================================================================
-# PESTANA 2: CLIENTE
-# =============================================================================
-with tab_cli:
-    sub_cli1, sub_cli2, sub_cli3 = st.tabs([
-        "Reservar Estacionamiento",
-        "Cancelar o Liberar Reserva",
-        "Acceso QR Porteria",
-    ])
-
-    with sub_cli1:
-        nom_cliente = st.text_input("Nombre del cliente", value="Carolina Mansilla")
-        pat_cliente = st.text_input("Patente", value="BCDF-91")
-        c_h1, c_h2 = st.columns(2)
-        with c_h1:
-            h_llegada = st.selectbox("Hora de llegada", BLOQUES_30_MIN, index=8, key="cli_llegada")
-        with c_h2:
-            h_salida = st.selectbox("Hora de salida", BLOQUES_30_MIN, index=12, key="cli_salida")
-
-        dur_estimada = max(0, hora_a_minutos(h_salida) - hora_a_minutos(h_llegada))
-        tarifa_estimada = dur_estimada * 25
-        st.write(f"Duracion: {dur_estimada} min | Tarifa estimada: ${tarifa_estimada:,} ($25/min)")
-
-        if st.button("Reservar", key="btn_reservar_cli"):
-            ok, msg, nueva_res = motor.cliente_crear_reserva(
-                cliente=nom_cliente,
-                patente=pat_cliente,
-                fecha=motor.config.get("fecha_operacion_actual", "2026-08-28"),
-                hora_inicio=h_llegada,
-                hora_fin=h_salida,
-            )
-            if ok and nueva_res:
-                st.session_state["ultima_reserva_id"] = nueva_res.id_reserva
-                st.success(msg)
-            else:
-                st.error(msg)
-
-    with sub_cli2:
-        res_activas_cli = [
-            r for r in motor.reservas if r.estado in ("CONFIRMADA", "EN_CURSO")
+    with tab_pr4:
+        hist_mi_lote = [
+            r.to_dict() for r in reversed(motor.reservas)
+            if r.id_estacionamiento == est_prop.id_estacionamiento
+            or r.estacionamiento_original == est_prop.id_estacionamiento
         ]
-        if res_activas_cli:
-            op_cli = [
-                f"{r.id_reserva} | {r.id_estacionamiento} | {r.cliente} ({r.hora_inicio}-{r.hora_fin}) [{r.estado}]"
-                for r in res_activas_cli
-            ]
-            sel_res_cli = st.selectbox("Reserva activa", op_cli, key="sel_res_cancel")
-            id_sel_cli = sel_res_cli.split(" | ")[0]
-            obj_res_cli = motor.obtener_reserva(id_sel_cli)
-
-            col_c1, col_c2 = st.columns(2)
-            with col_c1:
-                if st.button("Cancelar reserva", key="btn_cancel_cli"):
-                    ok, msg = motor.cliente_cancelar_o_liberar_reserva(
-                        id_sel_cli, minutos_usados_si_anticipada=None
-                    )
-                    if ok:
-                        st.success(msg)
-                    else:
-                        st.warning(msg)
-            with col_c2:
-                min_ant = st.number_input(
-                    "Minutos utilizados",
-                    min_value=5,
-                    max_value=max(10, obj_res_cli.duracion_reservada_min),
-                    value=max(15, obj_res_cli.duracion_reservada_min // 2),
-                    step=5,
-                    key="num_min_ant",
-                )
-                if st.button("Liberar anticipadamente", key="btn_lib_ant_cli"):
-                    ok, msg = motor.cliente_cancelar_o_liberar_reserva(
-                        id_sel_cli, minutos_usados_si_anticipada=int(min_ant)
-                    )
-                    if ok:
-                        st.success(msg)
-                    else:
-                        st.warning(msg)
+        if hist_mi_lote:
+            st.dataframe(pd.DataFrame(hist_mi_lote), use_container_width=True, hide_index=True)
         else:
-            st.write("No hay reservas activas.")
+            st.write("Sin registros historicos en este estacionamiento.")
 
-    with sub_cli3:
-        todas_res = list(reversed(motor.reservas))
-        opciones_qr = [
-            f"{r.id_reserva} - {r.codigo_qr} ({r.cliente} | {r.id_estacionamiento} | {r.estado})"
-            for r in todas_res
-        ]
-        idx_def = 0
-        if "ultima_reserva_id" in st.session_state:
-            for i, r in enumerate(todas_res):
-                if r.id_reserva == st.session_state["ultima_reserva_id"]:
-                    idx_def = i
-                    break
-
-        sel_qr = st.selectbox("Reserva / Codigo QR", opciones_qr, index=idx_def, key="sel_qr_cli")
-        res_qr_id = sel_qr.split(" - ")[0]
-        res_qr = motor.obtener_reserva(res_qr_id)
-
-        if res_qr:
-            q_info_col, q_act_col = st.columns([1, 2])
-            with q_info_col:
-                st.markdown(generar_qr_svg(res_qr.codigo_qr, size=140), unsafe_allow_html=True)
-                st.write(f"Codigo: `{res_qr.codigo_qr}`")
-                st.write(f"Estacionamiento: `{res_qr.id_estacionamiento}`")
-                st.write(f"Horario: `{res_qr.hora_inicio} - {res_qr.hora_fin}`")
-                st.write(f"Estado: `{res_qr.estado}`")
-
-            with q_act_col:
-                if st.button("Check-in (Entrada)", key="btn_checkin"):
-                    ok, msg = motor.cliente_procesar_qr_porteria(res_qr.codigo_qr, accion="CHECK_IN")
-                    if ok:
-                        st.success(msg)
-                    else:
-                        st.warning(msg)
-
-                st.divider()
-
-                min_reales_out = st.number_input(
-                    "Minutos reales de estadia",
-                    min_value=1,
-                    max_value=600,
-                    value=int(res_qr.duracion_reservada_min),
-                    step=5,
-                    key="num_min_out",
-                )
-                if st.button("Check-out (Salida y Cobro)", key="btn_checkout"):
-                    ok, msg = motor.cliente_procesar_qr_porteria(
-                        res_qr.codigo_qr, accion="CHECK_OUT", minutos_reales=int(min_reales_out)
-                    )
-                    if ok:
-                        st.success(msg)
-                    else:
-                        st.warning(msg)
 
 # =============================================================================
-# PESTANA 3: ADMINISTRADOR
+# VISTA EXCLUSIVA ROL 4: ADMINISTRACION (DASHBOARD ENTREGA 3 + GESTION TOTAL)
 # =============================================================================
-with tab_adm:
-    sub_adm1, sub_adm2, sub_adm3, sub_adm4 = st.tabs([
+elif usuario_actual.rol == "ADMIN":
+    tab_d3, tab_mapa, tab_reasig, tab_sobre, tab_port_adm, tab_csv, tab_anexo = st.tabs([
+        "Dashboard Dinamico (Entrega 3)",
         "Mapa de Ocupacion",
         "Asignar y Reasignar",
-        "Sobreestadia",
-        "Umbral Theta y Recambio",
+        "Sobreestadia y Umbral Theta",
+        "Porteria QR",
+        "Usuarios, CSV y Bot Google",
+        "Anexo Tecnico y Guia Demo",
     ])
 
-    with sub_adm1:
+    with tab_d3:
+        renderizar_dashboard_entrega3(motor)
+
+    with tab_mapa:
+        kpis_vivos = motor.obtener_resumen_kpis()
         m1, m2, m3, m4, m5 = st.columns(5)
-        m1.metric("Libres", f"{kpis['libres']} / 50")
-        m2.metric("Arrendados", f"{kpis['arrendados']}")
-        m3.metric("En Recambio", f"{kpis['en_recambio']}")
-        m4.metric("Sobreestadia", f"{kpis['sobreestadia']}")
-        m5.metric("Recaudacion Total", f"${kpis['ingreso_bruto']:,}")
+        m1.metric("Libres", f"{kpis_vivos['libres']} / 50")
+        m2.metric("Arrendados", f"{kpis_vivos['arrendados']}")
+        m3.metric("En Cola Recambio", f"{kpis_vivos['en_recambio']}")
+        m4.metric("Sobreestadia", f"{kpis_vivos['sobreestadia']}")
+        m5.metric("Recaudacion Acumulada", f"${kpis_vivos['ingreso_bruto']:,}")
 
         celdas = []
         for e in motor.estacionamientos:
-            rec_txt = "RECAMBIO" if e.en_recambio else "NORMAL"
+            rec_txt = "RECAMBIO" if e.en_recambio else "PRIORIDAD"
+            bg = "#f8fafc"
+            if e.estado_actual == "LIBRE":
+                bg = "#dcfce7"
+            elif e.estado_actual == "ARRENDADO":
+                bg = "#dbeafe"
+            elif e.estado_actual == "SOBREESTADIA":
+                bg = "#fee2e2"
+            elif e.estado_actual == "BLOQUEADO":
+                bg = "#fef3c7"
             celdas.append(
-                f'<div style="border:1px solid #888;padding:4px;font-size:11px;text-align:center;">'
+                f'<div style="border:1px solid #94a3b8;background:{bg};padding:5px;font-size:11px;text-align:center;">'
                 f'<b>{e.id_estacionamiento}</b><br>{e.estado_actual}<br>{rec_txt}</div>'
             )
         st.markdown(
@@ -332,192 +672,192 @@ with tab_adm:
             + "</div>",
             unsafe_allow_html=True,
         )
+        st.dataframe(pd.DataFrame([e.to_dict() for e in motor.estacionamientos]), use_container_width=True, height=340, hide_index=True)
 
-        df_ocupacion = pd.DataFrame([e.to_dict() for e in motor.estacionamientos])
-        st.dataframe(df_ocupacion, use_container_width=True, height=350)
-
-    with sub_adm2:
+    with tab_reasig:
         res_reasignables = [
             r for r in motor.reservas if r.estado in ("CONFIRMADA", "EN_CURSO", "SOBREESTADIA")
         ]
         if res_reasignables:
             op_r = [
-                f"{r.id_reserva} | Lote: {r.id_estacionamiento} | {r.cliente} ({r.hora_inicio}-{r.hora_fin}) [{r.estado}]"
+                f"{r.id_reserva} | Lote: {r.id_estacionamiento} | {r.cliente} | {r.fecha} ({r.hora_inicio}-{r.hora_fin}) [{r.estado}]"
                 for r in res_reasignables
             ]
-            sel_r_adm = st.selectbox("Reserva a reasignar", op_r, key="sel_res_adm")
-            id_res_adm = sel_r_adm.split(" | ")[0]
-            res_obj_adm = motor.obtener_reserva(id_res_adm)
-
-            compatibles_adm = motor.buscar_candidatos_ordenados(
-                fecha=res_obj_adm.fecha,
-                hora_inicio=res_obj_adm.hora_inicio,
-                hora_fin=res_obj_adm.hora_fin,
-                ignorar_reserva_id=res_obj_adm.id_reserva,
-                excluir_estacionamientos=[res_obj_adm.id_estacionamiento],
-                preferir_pool_recambio=True,
-            )
-            ids_comp = {e.id_estacionamiento for e, _ in compatibles_adm}
-
-            op_destinos = []
-            for e in motor.estacionamientos:
-                if e.id_estacionamiento == res_obj_adm.id_estacionamiento:
-                    continue
-                tag_comp = "Compatible" if e.id_estacionamiento in ids_comp else "Conflicto/No disponible"
-                tag_rec = "Recambio" if e.en_recambio else "Prioridad Principal"
-                op_destinos.append(
-                    f"{e.id_estacionamiento} - {e.propietario} [{tag_rec} | {tag_comp} | {e.estado_actual}]"
+            sel_r_adm = st.selectbox("Reserva activa a reasignar", op_r, key="adm_sel_res")
+            res_obj_adm = motor.obtener_reserva(sel_r_adm.split(" | ")[0])
+            if res_obj_adm:
+                compatibles_adm = motor.buscar_candidatos_ordenados(
+                    fecha=res_obj_adm.fecha,
+                    hora_inicio=res_obj_adm.hora_inicio,
+                    hora_fin=res_obj_adm.hora_fin,
+                    ignorar_reserva_id=res_obj_adm.id_reserva,
+                    excluir_estacionamientos=[res_obj_adm.id_estacionamiento],
+                    preferir_pool_recambio=True,
                 )
-
-            sel_dest = st.selectbox("Estacionamiento destino", op_destinos, key="sel_dest_adm")
-            nuevo_spot_id = sel_dest.split(" - ")[0]
-            motivo_adm = st.text_input("Motivo", value="Reubicacion operativa", key="txt_motivo_adm")
-
-            if st.button("Reasignar estacionamiento", key="btn_reasignar_adm"):
-                ok, msg = motor.admin_reasignar_reserva(id_res_adm, nuevo_spot_id, motivo=motivo_adm)
-                if ok:
-                    st.success(msg)
-                else:
-                    st.error(msg)
+                ids_comp = {e.id_estacionamiento for e, _ in compatibles_adm}
+                op_destinos = []
+                for e in motor.estacionamientos:
+                    if e.id_estacionamiento == res_obj_adm.id_estacionamiento:
+                        continue
+                    t_comp = "Compatible" if e.id_estacionamiento in ids_comp else "No disponible/Conflicto"
+                    t_rec = "Recambio" if e.en_recambio else "Prioridad Principal"
+                    op_destinos.append(
+                        f"{e.id_estacionamiento} - {e.propietario} [{t_rec} | {t_comp} | {e.estado_actual}]"
+                    )
+                sel_dest = st.selectbox("Estacionamiento destino", op_destinos, key="adm_sel_dest")
+                nuevo_spot = sel_dest.split(" - ")[0]
+                motivo_in = st.text_input("Motivo de reasignacion", value="Reubicacion operativa por Administracion", key="adm_mot")
+                if st.button("Ejecutar Reasignacion", type="primary", key="btn_adm_reasig"):
+                    ok_ra, msg_ra = motor.admin_reasignar_reserva(res_obj_adm.id_reserva, nuevo_spot, motivo=motivo_in)
+                    if ok_ra:
+                        st.success(msg_ra)
+                    else:
+                        st.error(msg_ra)
         else:
             st.write("No hay reservas activas para reasignar.")
 
-    with sub_adm3:
-        res_para_alerta = [
-            r for r in motor.reservas if r.estado in ("EN_CURSO", "SOBREESTADIA", "CONFIRMADA")
-        ]
-        if res_para_alerta:
-            op_al = [
-                f"{r.id_reserva} | {r.id_estacionamiento} | {r.cliente} (Fin: {r.hora_fin} | Exceso: {r.minutos_sobreestadia}m) [{r.estado}]"
-                for r in res_para_alerta
+    with tab_sobre:
+        s_col1, s_col2 = st.columns(2)
+        with s_col1:
+            st.markdown("#### Gestion de Sobreestadia (Tarifa x5 = $125/min)")
+            res_alerta = [
+                r for r in motor.reservas if r.estado in ("EN_CURSO", "SOBREESTADIA", "CONFIRMADA")
             ]
-            sel_al = st.selectbox("Reserva", op_al, key="sel_alerta_adm")
-            id_al = sel_al.split(" | ")[0]
-            min_exc = st.number_input("Minutos de exceso", min_value=5, max_value=240, value=25, step=5, key="num_exc_adm")
-
-            c_al1, c_al2 = st.columns(2)
-            with c_al1:
-                if st.button("Declarar sobreestadia", key="btn_decl_sobre"):
-                    ok, msg = motor.admin_declarar_o_resolver_sobreestadia(
-                        id_al, minutos_exceso=int(min_exc), finalizar_ahora=False
-                    )
-                    if ok:
-                        st.warning(msg)
-                    else:
-                        st.error(msg)
-            with c_al2:
-                if st.button("Liquidar sobreestadia y liberar", key="btn_liq_sobre"):
-                    ok, msg = motor.admin_declarar_o_resolver_sobreestadia(
-                        id_al, minutos_exceso=int(min_exc), finalizar_ahora=True
-                    )
-                    if ok:
-                        st.success(msg)
-                    else:
-                        st.error(msg)
-        else:
-            st.write("No hay reservas disponibles.")
-
-    with sub_adm4:
-        opciones_theta = [0.60, 0.70, 0.80, 0.90, 0.95]
-        idx_th = opciones_theta.index(motor.theta) if motor.theta in opciones_theta else 2
-        nuevo_th = st.select_slider(
-            "Umbral theta",
-            options=opciones_theta,
-            value=opciones_theta[idx_th],
-            key="slider_theta_adm",
-        )
-        if st.button("Aplicar umbral theta", key="btn_theta_adm"):
-            ok, msg = motor.admin_actualizar_umbral_theta(float(nuevo_th))
-            if ok:
-                st.success(msg)
+            if res_alerta:
+                op_al = [
+                    f"{r.id_reserva} | {r.id_estacionamiento} | {r.cliente} (Fin: {r.hora_fin} | Exceso: {r.minutos_sobreestadia}m) [{r.estado}]"
+                    for r in res_alerta
+                ]
+                sel_al = st.selectbox("Reserva", op_al, key="adm_sel_sobre")
+                id_al = sel_al.split(" | ")[0]
+                min_exc = st.number_input("Minutos de exceso", min_value=5, max_value=240, value=25, step=5, key="adm_min_exc")
+                b_s1, b_s2 = st.columns(2)
+                with b_s1:
+                    if st.button("Declarar Alerta Sobreestadia", use_container_width=True, key="btn_adm_decl_sob"):
+                        ok_s1, msg_s1 = motor.admin_declarar_o_resolver_sobreestadia(id_al, int(min_exc), finalizar_ahora=False)
+                        if ok_s1:
+                            st.warning(msg_s1)
+                        else:
+                            st.error(msg_s1)
+                with b_s2:
+                    if st.button("Liquidar Multa x5 y Liberar", use_container_width=True, key="btn_adm_liq_sob"):
+                        ok_s2, msg_s2 = motor.admin_declarar_o_resolver_sobreestadia(id_al, int(min_exc), finalizar_ahora=True)
+                        if ok_s2:
+                            st.success(msg_s2)
+                        else:
+                            st.error(msg_s2)
             else:
-                st.error(msg)
+                st.write("No hay reservas activas.")
 
-        st.divider()
-
-        if st.button("Reiniciar ciclo de recambio", key="btn_reset_recambio"):
-            ok, msg = motor.admin_reiniciar_ciclo_recambio()
-            if ok:
-                st.success(msg)
-            else:
-                st.error(msg)
-
-# =============================================================================
-# PESTANA 4: DATOS CSV Y BOT GOOGLE
-# =============================================================================
-with tab_datos:
-    sub_dat1, sub_dat2, sub_dat3, sub_dat4 = st.tabs([
-        "Historial Eventos CSV",
-        "Reservas CSV",
-        "Estacionamientos CSV",
-        "Bot Google y Semilla",
-    ])
-
-    with sub_dat1:
-        df_evt = pd.read_csv(motor.persistencia.evt_csv)
-        st.dataframe(df_evt, use_container_width=True, height=380)
-        with open(motor.persistencia.evt_csv, "rb") as f:
-            st.download_button("Descargar historial_eventos.csv", data=f, file_name="historial_eventos.csv", mime="text/csv")
-
-    with sub_dat2:
-        df_res = pd.read_csv(motor.persistencia.res_csv)
-        st.dataframe(df_res, use_container_width=True, height=380)
-        with open(motor.persistencia.res_csv, "rb") as f:
-            st.download_button("Descargar reservas.csv", data=f, file_name="reservas.csv", mime="text/csv")
-
-    with sub_dat3:
-        df_est = pd.read_csv(motor.persistencia.est_csv)
-        st.dataframe(df_est, use_container_width=True, height=380)
-        with open(motor.persistencia.est_csv, "rb") as f:
-            st.download_button("Descargar estacionamientos.csv", data=f, file_name="estacionamientos.csv", mime="text/csv")
-
-    with sub_dat4:
-        bot = motor.persistencia.bot_google
-        st.write(f"Estado Bot: {bot.ultimo_estado}")
-
-        b_c1, b_c2, b_c3, b_c4 = st.columns(4)
-        with b_c1:
-            if st.button("Sincronizar CSV a Google Sheets", key="btn_sync_up"):
-                ok, msg = bot.sincronizar_csv_a_sheets(motor.persistencia.ARCHIVOS_OPERACIONALES)
-                if ok:
-                    st.success(msg)
+        with s_col2:
+            st.markdown("#### Calibracion de Umbral Theta y Cola de Recambio")
+            opciones_theta = [0.60, 0.70, 0.80, 0.90, 0.95]
+            idx_th = opciones_theta.index(motor.theta) if motor.theta in opciones_theta else 2
+            nuevo_th = st.select_slider("Umbral theta", options=opciones_theta, value=opciones_theta[idx_th], key="adm_sl_theta")
+            if st.button("Aplicar Umbral Theta a los 50 Estacionamientos", key="btn_adm_theta"):
+                ok_th, msg_th = motor.admin_actualizar_umbral_theta(float(nuevo_th))
+                if ok_th:
+                    st.success(msg_th)
                 else:
-                    st.warning(msg)
-        with b_c2:
-            if st.button("Restaurar desde Google Sheets", key="btn_sync_down"):
-                ok, msg = bot.restaurar_sheets_a_csv(motor.persistencia.ARCHIVOS_OPERACIONALES)
-                if ok:
+                    st.error(msg_th)
+
+            st.divider()
+            if st.button("Reiniciar Ciclo de Cola de Recambio", key="btn_adm_reset_rec"):
+                ok_rc, msg_rc = motor.admin_reiniciar_ciclo_recambio()
+                if ok_rc:
+                    st.success(msg_rc)
+
+    with tab_port_adm:
+        renderizar_panel_porteria_qr(motor, prefijo_key="admin_port")
+
+    with tab_csv:
+        sub_d1, sub_d2, sub_d3, sub_d4, sub_d5 = st.tabs([
+            "usuarios.csv",
+            "reservas.csv",
+            "historial_eventos.csv",
+            "estacionamientos.csv y Hito 1",
+            "Bot Google Cloud",
+        ])
+
+        with sub_d1:
+            df_u = pd.read_csv(motor.gestor_usuarios.usuarios_csv)
+            st.dataframe(df_u, use_container_width=True, hide_index=True)
+            with open(motor.gestor_usuarios.usuarios_csv, "rb") as f:
+                st.download_button("Descargar usuarios.csv", data=f, file_name="usuarios.csv", mime="text/csv")
+
+        with sub_d2:
+            df_r = pd.read_csv(motor.persistencia.res_csv)
+            st.dataframe(df_r, use_container_width=True, height=380, hide_index=True)
+            with open(motor.persistencia.res_csv, "rb") as f:
+                st.download_button("Descargar reservas.csv", data=f, file_name="reservas.csv", mime="text/csv")
+
+        with sub_d3:
+            df_ev = pd.read_csv(motor.persistencia.evt_csv)
+            st.dataframe(df_ev, use_container_width=True, height=380, hide_index=True)
+            with open(motor.persistencia.evt_csv, "rb") as f:
+                st.download_button("Descargar historial_eventos.csv", data=f, file_name="historial_eventos.csv", mime="text/csv")
+
+        with sub_d4:
+            df_es = pd.read_csv(motor.persistencia.est_csv)
+            st.dataframe(df_es, use_container_width=True, height=300, hide_index=True)
+            with open(motor.persistencia.est_csv, "rb") as f:
+                st.download_button("Descargar estacionamientos.csv", data=f, file_name="estacionamientos.csv", mime="text/csv")
+
+            ruta_h1 = os.path.join(DATA_DIR, "dataset_historico_hito1.csv")
+            if os.path.exists(ruta_h1):
+                with open(ruta_h1, "rb") as fh1:
+                    st.download_button(
+                        "Descargar dataset_historico_hito1.csv (720 registros originales Hito 1)",
+                        data=fh1,
+                        file_name="dataset_historico_hito1.csv",
+                        mime="text/csv",
+                    )
+
+        with sub_d5:
+            bot = motor.persistencia.bot_google
+            st.write(f"Estado actual: **{bot.ultimo_estado}**")
+            bc1, bc2, bc3, bc4 = st.columns(4)
+            with bc1:
+                if st.button("Subir CSV a Google Sheets", key="adm_bot_up"):
+                    ok_b, msg_b = bot.sincronizar_csv_a_sheets(motor.persistencia.ARCHIVOS_OPERACIONALES)
+                    if ok_b:
+                        st.success(msg_b)
+                    else:
+                        st.warning(msg_b)
+            with bc2:
+                if st.button("Restaurar desde Google Sheets", key="adm_bot_down"):
+                    ok_b, msg_b = bot.restaurar_sheets_a_csv(motor.persistencia.ARCHIVOS_OPERACIONALES)
+                    if ok_b:
+                        motor.recargar()
+                        st.success(msg_b)
+                    else:
+                        st.warning(msg_b)
+            with bc3:
+                if st.button("Desvincular Bot", key="adm_bot_off"):
+                    bot.desconectar_bot()
+                    st.rerun()
+            with bc4:
+                if st.button("Restaurar Semilla Completa", key="adm_seed_all"):
+                    motor.persistencia.inicializar_si_no_existe(forzar_reinicio=True)
                     motor.recargar()
-                    st.success(msg)
+                    st.success("Datos iniciales restaurados.")
+                    st.rerun()
+
+            st.divider()
+            sh_in = st.text_input("URL o ID de Google Sheet (AUTO para deteccion automatica)", value=bot.sheet_url or "AUTO", key="adm_sh_url")
+            js_in = st.text_area("JSON Cuenta de Servicio Google Cloud", height=110, key="adm_js_in")
+            if st.button("Guardar y Conectar Cuenta de Servicio", key="adm_btn_conn"):
+                ok_c, msg_c = bot.configurar_bot(js_in, sh_in)
+                if ok_c:
+                    bot.sincronizar_csv_a_sheets(motor.persistencia.ARCHIVOS_OPERACIONALES)
+                    st.success(msg_c)
                 else:
-                    st.warning(msg)
-        with b_c3:
-            if st.button("Desvincular Bot", key="btn_unlink_bot"):
-                bot.desconectar_bot()
-                st.rerun()
-        with b_c4:
-            if st.button("Restaurar Datos Semilla Hito 1", key="btn_seed_reset"):
-                motor.persistencia.inicializar_si_no_existe(forzar_reinicio=True)
-                motor.recargar()
-                st.success("Datos semilla restaurados.")
-                st.rerun()
+                    st.error(msg_c)
 
-        st.divider()
-
-        sheet_url_in = st.text_input(
-            "URL o ID de Google Sheet (dejar en AUTO para deteccion automatica)",
-            value=bot.sheet_url if bot.sheet_url else "AUTO",
-            key="in_sheet_url",
-        )
-        creds_json_in = st.text_area(
-            "JSON Cuenta de Servicio Google Cloud",
-            height=120,
-            key="in_creds_json",
-        )
-        if st.button("Conectar Cuenta de Servicio JSON", key="btn_conn_json"):
-            ok, msg = bot.configurar_bot(creds_json_in, sheet_url_in)
-            if ok:
-                bot.sincronizar_csv_a_sheets(motor.persistencia.ARCHIVOS_OPERACIONALES)
-                st.success(msg)
-            else:
-                st.error(msg)
+    with tab_anexo:
+        ruta_anexo = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ANEXO_TECNICO_ENTREGA_FINAL.md")
+        if os.path.exists(ruta_anexo):
+            with open(ruta_anexo, "r", encoding="utf-8") as fa:
+                st.markdown(fa.read())
+        else:
+            st.write("Archivo ANEXO_TECNICO_ENTREGA_FINAL.md disponible en la raiz del proyecto.")
