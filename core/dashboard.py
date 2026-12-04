@@ -214,32 +214,10 @@ def generar_interpretacion_antes_despues(antes: Dict[str, Any], despues: Dict[st
 
 
 def renderizar_dashboard_entrega3(motor: MotorSIGE) -> None:
-    """Renderiza el Dashboard Operacional y Economico completo (Producto 3 - Entrega Final)."""
-    st.subheader("Producto 3: Dashboard Operacional y Economico Dinamico")
+    """Renderiza el Dashboard Operacional y Economico."""
+    st.subheader("Dashboard Operacional y Economico")
 
-    # Convertir estado actual en memoria / CSV a DataFrames frescos en tiempo real
-    df_est = pd.DataFrame([e.to_dict() for e in motor.estacionamientos])
     df_res = pd.DataFrame([r.to_dict() for r in motor.reservas])
-    df_evt = pd.DataFrame([ev.to_dict() for ev in motor.eventos])
-
-    # Conteo por origen de datos para distinguir datos ficticios, en vivo y observaciones Hito 1
-    n_ficticias = int(df_res["origen_dato"].astype(str).str.startswith("FICTICIO").sum()) if not df_res.empty else 0
-    n_vivo = int((df_res["origen_dato"] == "OPERACION_VIVO").sum()) if not df_res.empty else 0
-
-    with st.expander("Objetivo del Dashboard y Trazabilidad de Fuentes de Datos (Originales vs. Ficticios vs. En Vivo)", expanded=False):
-        st.markdown(
-            f"""
-            **Objetivo Operacional y Economico:** Monitorear en tiempo real el aprovechamiento de los 50 estacionamientos
-            del edificio residencial en Puerto Montt bajo la regla probabilistica $\\theta = {motor.theta:.2f}$, auditar la liquidacion
-            exacta por minuto segun la **Ley N 20.967** (\\$25/min base, \\$125/min en sobreestadia y reparto 60/30/5/5) y evaluar la
-            efectividad de la **Cola de Recambio** ante contingencias para apoyar decisiones de administracion.
-
-            **Distincion Explicita de Fuentes de Datos:**
-            1. **Observaciones Originales (Hito 1 — `data/dataset_historico_hito1.csv`):** **720 registros empiricos** (20 dias habiles x 36 bloques, 50 estacionamientos `E01`-`E50`, 15.289 bloques libres). Alimentan las probabilidades historicas y el denominador de capacidad ofrecida, sin mezclarse con reservas simuladas.
-            2. **Historial Ficticio Identificado (`origen_dato = FICTICIO_SIMULADO` / `FICTICIO_CARGADO_CSV`):** **{n_ficticias} reservas** simuladas coherentemente con las reglas de negocio (escenario activo: `{motor.config.get('escenario_historial', 'escenario_base')}`).
-            3. **Operaciones Reales en Vivo (`origen_dato = OPERACION_VIVO`):** **{n_vivo} reservas** creadas o modificadas directamente por usuarios autenticados en la aplicacion.
-            """
-        )
 
     # =========================================================================
     # BARRA DE FILTROS DINAMICOS
@@ -371,75 +349,13 @@ def renderizar_dashboard_entrega3(motor: MotorSIGE) -> None:
         f"Reasignaciones por Cola de Recambio: {kpis_actuales['reasignaciones_recambio']}"
     )
 
-    with st.expander("Ver Definicion Tecnica de los 5 KPIs (Formula, Unidad, Numerador, Denominador y Fuente)", expanded=False):
-        tabla_definicion_kpis = pd.DataFrame(
-            [
-                {
-                    "KPI": "1. Utilizacion de Capacidad Ofrecida",
-                    "Valor Actual": f"{kpis_actuales['kpi1_utilizacion_pct']:.2f}%",
-                    "Unidad": "Porcentaje (%)",
-                    "Formula": "(Minutos Reales Ocupados / Minutos Totales Ofrecidos segun theta) x 100",
-                    "Numerador y Denominador en el Periodo": (
-                        f"Num: {kpis_actuales['minutos_ocupados']:,} min ocupados | "
-                        f"Den: {kpis_actuales['capacidad_ofrecida_min']:,} min ({kpis_actuales['dias_habiles']} dias habiles x {kpis_actuales['lotes_con_oferta']} lotes con oferta theta={motor.theta:.2f})"
-                    ),
-                    "Fuente de Datos": "reservas.csv + estacionamientos.csv + dataset_historico_hito1.csv",
-                },
-                {
-                    "KPI": "2. Ingresos Operacionales Ley 20.967",
-                    "Valor Actual": f"${kpis_actuales['kpi2_ingresos_clp']:,} CLP",
-                    "Unidad": "Pesos Chilenos (CLP $)",
-                    "Formula": "Suma(Minutos Base x $25 + Minutos Sobreestadia x $125)",
-                    "Numerador y Denominador en el Periodo": (
-                        f"Acumulado sobre {kpis_actuales['reservas_validas']} reservas no canceladas "
-                        f"(60% Duenos: ${kpis_actuales['pago_propietarios_60']:,} | 30% Comunidad: ${kpis_actuales['aporte_comunidad_30']:,} | Multas x5: ${kpis_actuales['multas_sobreestadia_clp']:,})"
-                    ),
-                    "Fuente de Datos": "reservas.csv (monto_base, multa_sobreestadia, monto_total)",
-                },
-                {
-                    "KPI": "3. Duracion Promedio de Estadias",
-                    "Valor Actual": f"{kpis_actuales['kpi3_duracion_prom_min']:.1f} min",
-                    "Unidad": "Minutos / estadia (min)",
-                    "Formula": "Suma(Minutos Base + Minutos Sobreestadia) / N_Reservas_Efectivas",
-                    "Numerador y Denominador en el Periodo": (
-                        f"Den: {kpis_actuales['reservas_utilizadas']} reservas utilizadas (excluye canceladas). "
-                        f"Ahorro medio al cliente por cobro al minuto: {kpis_actuales['ahorro_promedio_ley_min']:.1f} min"
-                    ),
-                    "Fuente de Datos": "reservas.csv (minutos_reales_usados, minutos_sobreestadia)",
-                },
-                {
-                    "KPI": "4. Tasa de Cancelacion",
-                    "Valor Actual": f"{kpis_actuales['kpi4_tasa_cancelacion_pct']:.2f}%",
-                    "Unidad": "Porcentaje (%)",
-                    "Formula": "(N_Reservas_Canceladas / N_Reservas_Totales_Creadas) x 100",
-                    "Numerador y Denominador en el Periodo": (
-                        f"Num: {kpis_actuales['canceladas_total']} canceladas ({kpis_actuales['canceladas_dueno']} por retorno de dueno sin recambio) | "
-                        f"Den: {kpis_actuales['total_reservas']} reservas totales"
-                    ),
-                    "Fuente de Datos": "reservas.csv (estado='CANCELADA') + historial_eventos.csv",
-                },
-                {
-                    "KPI": "5. Frecuencia de Contingencias",
-                    "Valor Actual": f"{kpis_actuales['kpi5_frecuencia_contingencias_pct']:.2f}%",
-                    "Unidad": "Porcentaje (%)",
-                    "Formula": "(N_Reservas_Con_Reasignacion_Sobreestadia_o_Compensacion / N_Reservas_Totales) x 100",
-                    "Numerador y Denominador en el Periodo": (
-                        f"Num: {kpis_actuales['contingencias_total']} contingencias ({kpis_actuales['reasignaciones_recambio']} reasignadas a Recambio, "
-                        f"{kpis_actuales['sobreestadias_cnt']} sobreestadias) | Den: {kpis_actuales['total_reservas']} reservas"
-                    ),
-                    "Fuente de Datos": "reservas.csv + historial_eventos.csv",
-                },
-            ]
-        )
-        st.dataframe(tabla_definicion_kpis, use_container_width=True, hide_index=True)
-
     # =========================================================================
-    # SUB-PESTANAS DEL DASHBOARD: 3 GRAFICOS | PRUEBA ANTES/DESPUES | CARGAR HISTORIAL
+    # SUB-PESTANAS DEL DASHBOARD
     # =========================================================================
     tab_graf, tab_prueba, tab_hist = st.tabs([
-        "Tres Graficos Dinamicos",
-        "Prueba Antes / Despues e Interpretacion",
-        "Cargar o Cambiar Historial Ficticio (CSV)",
+        "Graficos Operacionales",
+        "Comparacion Antes / Despues",
+        "Cargar Historial CSV",
     ])
 
     # -------------------------------------------------------------------------
@@ -592,29 +508,29 @@ def renderizar_dashboard_entrega3(motor: MotorSIGE) -> None:
     # 2. PRUEBA ANTES / DESPUES E INTERPRETACION EN VIVO
     # -------------------------------------------------------------------------
     with tab_prueba:
-        st.markdown("#### Demostracion Funcional: Prueba Antes / Despues en Tiempo Real")
+        st.markdown("#### Comparacion Antes / Despues en Tiempo Real")
         p_c1, p_c2 = st.columns([1, 1])
         with p_c1:
             if st.button("1. Capturar Valores Iniciales (ANTES)", type="primary", use_container_width=True, key="btn_cap_antes"):
                 copia = dict(kpis_actuales)
                 copia["capturado_en"] = obtener_ahora_chile().strftime("%Y-%m-%d %H:%M:%S")
                 st.session_state["dash_snapshot_antes"] = copia
-                st.success(f"Fotografia ANTES capturada a las {copia['capturado_en']}. Ahora realiza una operacion abajo o en cualquier rol.")
+                st.success(f"Estado ANTES registrado a las {copia['capturado_en']}.")
                 st.rerun()
         with p_c2:
-            if st.button("Reiniciar Fotografia Antes/Despues", use_container_width=True, key="btn_clear_antes"):
+            if st.button("Reiniciar Comparacion", use_container_width=True, key="btn_clear_antes"):
                 st.session_state.pop("dash_snapshot_antes", None)
                 st.rerun()
 
-        st.markdown("##### 2. Ejecutar Operacion Valida Directa (o realizarla desde Cliente / Porteria / Propietario)")
+        st.markdown("##### 2. Ejecutar Operacion Directa")
         accion_demo = st.selectbox(
-            "Selecciona una operacion en vivo para comprobar el cambio automatico en KPIs y graficos:",
+            "Operacion:",
             [
                 "A. Crear nueva reserva valida en el proximo dia habil (10:00 a 13:00)",
                 "B. Registrar salida QR con 25 min de sobreestadia (multa x5 = $125/min) en reserva activa",
                 "C. Activar emergencia 'Llegue antes' en estacionamiento con reserva activa (reasignacion a Recambio)",
-                "D. Cancelar una reserva activa (verificar aumento en Tasa de Cancelacion)",
-                "E. Cambiar Umbral Theta de oferta (recalibrar denominador de Capacidad Ofrecida)",
+                "D. Cancelar una reserva activa",
+                "E. Cambiar Umbral Theta de oferta",
             ],
             key="sel_accion_demo_dash",
         )
@@ -629,7 +545,7 @@ def renderizar_dashboard_entrega3(motor: MotorSIGE) -> None:
         else:
             th_demo = motor.theta
 
-        if st.button("Ejecutar Operacion y Actualizar Dashboard en Vivo", key="btn_exec_demo_dash"):
+        if st.button("Ejecutar Operacion", key="btn_exec_demo_dash"):
             ahora_cl = obtener_ahora_chile()
             prox_dia = ahora_cl.date() + timedelta(days=1)
             while prox_dia.weekday() >= 5:
@@ -637,12 +553,12 @@ def renderizar_dashboard_entrega3(motor: MotorSIGE) -> None:
 
             if accion_demo.startswith("A."):
                 ok, msg, _ = motor.cliente_crear_reserva(
-                    cliente="Cliente Demostracion Dashboard",
-                    patente="DEMO-99",
+                    cliente="Cliente Operacion Directa",
+                    patente="ABCD-99",
                     fecha=prox_dia.isoformat(),
                     hora_inicio="10:00",
                     hora_fin="13:00",
-                    usuario_cliente="admin_demo",
+                    usuario_cliente="admin",
                 )
             elif accion_demo.startswith("B."):
                 candidatas = [r for r in motor.reservas if r.estado in ("EN_CURSO", "CONFIRMADA", "SOBREESTADIA")]
@@ -654,7 +570,7 @@ def renderizar_dashboard_entrega3(motor: MotorSIGE) -> None:
                         minutos_reales=r_sel.duracion_reservada_min + 25,
                     )
                 else:
-                    ok, msg = False, "No hay reservas activas para hacer Check-out. Crea primero una con la Opcion A."
+                    ok, msg = False, "No hay reservas activas para hacer Check-out."
             elif accion_demo.startswith("C."):
                 candidatas = [r for r in motor.reservas if r.estado in ("CONFIRMADA", "EN_CURSO")]
                 if candidatas:
@@ -667,19 +583,18 @@ def renderizar_dashboard_entrega3(motor: MotorSIGE) -> None:
                         es_emergencia_llegue_antes=True,
                     )
                 else:
-                    ok, msg = False, "No hay reservas activas para reubicar. Crea primero una con la Opcion A."
+                    ok, msg = False, "No hay reservas activas para reubicar."
             elif accion_demo.startswith("D."):
                 candidatas = [r for r in motor.reservas if r.estado in ("CONFIRMADA", "EN_CURSO")]
                 if candidatas:
                     ok, msg = motor.cliente_cancelar_o_liberar_reserva(candidatas[-1].id_reserva, None)
                 else:
-                    ok, msg = False, "No hay reservas activas para cancelar. Crea primero una con la Opcion A."
+                    ok, msg = False, "No hay reservas activas para cancelar."
             else:
                 ok, msg = motor.admin_actualizar_umbral_theta(float(th_demo))
 
             if ok:
                 st.session_state["dash_ultimo_mensaje_op"] = msg
-                # Ampliar filtro de fechas si se creo una reserva futura fuera del rango actual
                 st.session_state.pop("dash_filtro_fechas", None)
                 st.rerun()
             else:
@@ -690,7 +605,7 @@ def renderizar_dashboard_entrega3(motor: MotorSIGE) -> None:
 
         snap_antes = st.session_state.get("dash_snapshot_antes")
         if snap_antes:
-            st.markdown(f"##### 3. Verificacion de Cambios (ANTES [{snap_antes['capturado_en']}] vs. DESPUES [Actual])")
+            st.markdown(f"##### 3. Tabla Comparativa (ANTES [{snap_antes['capturado_en']}] vs. DESPUES [Actual])")
             df_comp = pd.DataFrame(
                 [
                     {
@@ -726,12 +641,8 @@ def renderizar_dashboard_entrega3(motor: MotorSIGE) -> None:
                 ]
             )
             st.dataframe(df_comp, use_container_width=True, hide_index=True)
-
-            st.markdown("##### 4. Interpretacion Ejecutiva y Utilidad para Toma de Decisiones")
-            for linea_int in generar_interpretacion_antes_despues(snap_antes, kpis_actuales):
-                st.write(linea_int)
         else:
-            st.info("Presiona '1. Capturar Valores Iniciales (ANTES)' para registrar la linea base y comparar el efecto de tus operaciones.")
+            st.info("Presiona '1. Capturar Valores Iniciales (ANTES)' para registrar los valores iniciales.")
 
     # -------------------------------------------------------------------------
     # 3. GESTION Y CARGA DE OTRO HISTORIAL FICTICIO (CSV)

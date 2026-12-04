@@ -366,7 +366,7 @@ def generar_historial_ficticio_escenario(
                     det=f"[FICTICIO] Salida QR validada: {min_reales}m base + {min_sobre}m exceso = ${res_obj.monto_total}.",
                 )
 
-    # Agregar 3 reservas activas para la operacion inmediata (Porteria QR, Propietario E02 y Admin)
+    # Agregar reservas activas iniciales (hoy y proximo dia habil)
     proximo_habil = hoy
     if proximo_habil.weekday() >= 5:
         proximo_habil = hoy + timedelta(days=(7 - proximo_habil.weekday()))
@@ -374,14 +374,16 @@ def generar_historial_ficticio_escenario(
     while manana_habil.weekday() >= 5:
         manana_habil += timedelta(days=1)
 
-    f_activa = manana_habil.isoformat()
+    f_hoy = hoy.isoformat()
+    f_manana = manana_habil.isoformat()
 
-    activas_demo = [
-        ("E02", "Jorge Santana", "GHTR-19", "jorge_santana", f_activa, "10:00", "12:00", 120, 0, "CONFIRMADA"),
-        ("E05", "Carolina Mansilla", "BCDF-91", "cliente_demo", f_activa, "11:00", "14:00", 180, 0, "EN_CURSO"),
-        ("E16", "Felipe Mendez", "KLMN-55", "", hoy.isoformat(), "09:30", "11:30", 120, 20, "SOBREESTADIA"),
+    activas_iniciales = [
+        ("E02", "Carolina Mansilla", "BCDF-91", "cliente_demo", f_hoy, "15:00", "17:00", 120, 0, "CONFIRMADA"),
+        ("E04", "Jorge Santana", "GHTR-19", "jorge_santana", f_manana, "10:00", "12:00", 120, 0, "CONFIRMADA"),
+        ("E05", "Valeria Cardenas", "RTYU-34", "", f_hoy, "11:00", "14:00", 180, 0, "EN_CURSO"),
+        ("E16", "Felipe Mendez", "KLMN-55", "", f_hoy, "09:30", "11:30", 120, 20, "SOBREESTADIA"),
     ]
-    for sp_id, c_nom, c_pat, c_usr, f_str, hi, hf, dur, m_sob, est_act in activas_demo:
+    for sp_id, c_nom, c_pat, c_usr, f_str, hi, hf, dur, m_sob, est_act in activas_iniciales:
         if sp_id not in map_est:
             continue
         sp_obj = map_est[sp_id]
@@ -402,7 +404,7 @@ def generar_historial_ficticio_escenario(
             minutos_sobreestadia=m_sob,
             estado=est_act,
             codigo_qr=qr_a,
-            criterio_asignacion=f"Historial Ficticio ({escenario}): Reserva activa de demostracion en {sp_id}",
+            criterio_asignacion=f"Historial Ficticio ({escenario}): Rotacion equitativa en {sp_id}",
             creada_en=f"{hoy.isoformat()} 08:30:00",
             origen_dato="FICTICIO_SIMULADO",
             usuario_cliente=c_usr,

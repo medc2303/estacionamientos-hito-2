@@ -2,7 +2,7 @@ id_estacionamiento,propietario,departamento,horas_libres_dia_hist,desviacion_reg
 E01,Claudio Gonzalez,Depto 101,9.0,0.68,PUNTUAL,30,90.5,True,08:30,16:30,LIBRE,,9,True,13065
 E02,Sebastian Aro,Depto 102,10.07,0.92,PUNTUAL,30,87.1,True,08:00,17:30,ARRENDADO,,10,True,15900
 E03,Martin Diaz,Depto 103,8.22,0.71,PUNTUAL,30,90.1,True,09:00,17:00,LIBRE,,9,True,15375
-E04,Matias Soto,Depto 104,9.9,0.79,PUNTUAL,30,88.9,True,08:00,17:00,LIBRE,,9,True,13035
+E04,Matias Soto,Depto 104,9.9,0.79,PUNTUAL,30,88.9,True,08:00,17:00,ARRENDADO,,10,True,13035
 E05,Camila Vargas,Depto 105,10.57,0.52,PUNTUAL,30,92.7,True,08:30,17:30,ARRENDADO,,10,True,16635
 E06,Javiera Munoz,Depto 106,9.18,0.72,PUNTUAL,30,89.9,True,08:30,17:30,LIBRE,,9,True,13680
 E07,Valentina Rojas,Depto 107,9.12,0.79,PUNTUAL,30,88.9,True,09:00,17:30,LIBRE,,9,True,21615

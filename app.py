@@ -29,7 +29,7 @@ from core.qr_utils import (
 from core.seed_data import obtener_ahora_chile
 
 st.set_page_config(
-    page_title="SIGE - Entrega Final (Dashboard y Gestion QR)",
+    page_title="SIGE - Gestion de Estacionamientos",
     layout="wide",
 )
 
@@ -54,7 +54,7 @@ def renderizar_panel_porteria_qr(motor: MotorSIGE, prefijo_key: str = "port") ->
     sub_p1, sub_p2, sub_p3 = st.tabs([
         "Escanear Ticket QR (Archivo de Imagen)",
         "Escanear Ticket QR (Camara en Vivo)",
-        "Reservas Activas y Lector Manual",
+        "Reservas Activas",
     ])
 
     def _procesar_imagen_escaneada(img_bytes: bytes, fuente_key: str) -> None:
@@ -69,6 +69,8 @@ def renderizar_panel_porteria_qr(motor: MotorSIGE, prefijo_key: str = "port") ->
             st.error(f"El codigo escaneado ('{res_id_extraido}') no corresponde a ninguna reserva en reservas.csv.")
             return
 
+        hoy_actual_str = obtener_ahora_chile().date().isoformat()
+
         c_det1, c_det2, c_det3, c_det4 = st.columns(4)
         c_det1.metric("Reserva", res.id_reserva)
         c_det2.metric("Estacionamiento", res.id_estacionamiento)
@@ -77,8 +79,13 @@ def renderizar_panel_porteria_qr(motor: MotorSIGE, prefijo_key: str = "port") ->
 
         st.write(
             f"Cliente: **{res.cliente}** | Propietario: **{res.propietario}** | "
-            f"Fecha: **{res.fecha}** | Horario reservado: **{res.hora_inicio} - {res.hora_fin}** ({res.duracion_reservada_min} min)"
+            f"Fecha reservada: **{res.fecha}** | Horario: **{res.hora_inicio} - {res.hora_fin}** ({res.duracion_reservada_min} min)"
         )
+        if res.fecha != hoy_actual_str and res.estado == "CONFIRMADA":
+            st.warning(
+                f"Esta reserva corresponde al dia {res.fecha} y la fecha actual es {hoy_actual_str}. "
+                f"El sistema rechazara el ingreso fuera de la fecha reservada."
+            )
         if res.estacionamiento_original:
             st.info(
                 f"Aviso de Contingencia: Esta reserva fue reasignada desde {res.estacionamiento_original} "
@@ -97,7 +104,7 @@ def renderizar_panel_porteria_qr(motor: MotorSIGE, prefijo_key: str = "port") ->
                 if ok_op:
                     st.success(msg_op)
                 else:
-                    st.warning(msg_op)
+                    st.error(msg_op)
 
         with b_out:
             min_estadia = st.number_input(
@@ -119,7 +126,7 @@ def renderizar_panel_porteria_qr(motor: MotorSIGE, prefijo_key: str = "port") ->
                 if ok_op:
                     st.success(msg_op)
                 else:
-                    st.warning(msg_op)
+                    st.error(msg_op)
 
     with sub_p1:
         archivo_qr = st.file_uploader(
@@ -157,53 +164,12 @@ def renderizar_panel_porteria_qr(motor: MotorSIGE, prefijo_key: str = "port") ->
                     "Fecha": r.fecha,
                     "Horario": f"{r.hora_inicio}-{r.hora_fin}",
                     "Estado": r.estado,
-                    "Payload QR": r.codigo_qr,
                 }
                 for r in res_porteria
             ])
             st.dataframe(df_port, use_container_width=True, hide_index=True)
         else:
             st.write("No hay reservas pendientes de ingreso o en curso en este momento.")
-
-        st.divider()
-        cod_manual = st.text_input(
-            "Ingreso por lector laser USB o codigo de reserva (ej. RES-1001 o payload SIGE|...)",
-            key=f"{prefijo_key}_txt_manual",
-        )
-        if cod_manual.strip():
-            res_m = motor.obtener_reserva(cod_manual.strip())
-            if res_m:
-                st.write(
-                    f"Reserva encontrada: **{res_m.id_reserva}** | Lote **{res_m.id_estacionamiento}** | "
-                    f"Cliente **{res_m.cliente}** ({res_m.patente}) | Estado **{res_m.estado}**"
-                )
-                m_c1, m_c2 = st.columns(2)
-                with m_c1:
-                    if st.button("Ejecutar Check-in", key=f"{prefijo_key}_man_in"):
-                        ok_m, msg_m = motor.cliente_procesar_qr_porteria(res_m.codigo_qr, accion="CHECK_IN")
-                        if ok_m:
-                            st.success(msg_m)
-                        else:
-                            st.warning(msg_m)
-                with m_c2:
-                    min_m = st.number_input(
-                        "Minutos reales usados",
-                        min_value=1,
-                        max_value=600,
-                        value=int(res_m.duracion_reservada_min),
-                        step=5,
-                        key=f"{prefijo_key}_man_min",
-                    )
-                    if st.button("Ejecutar Check-out", key=f"{prefijo_key}_man_out"):
-                        ok_m, msg_m = motor.cliente_procesar_qr_porteria(
-                            res_m.codigo_qr, accion="CHECK_OUT", minutos_reales=int(min_m)
-                        )
-                        if ok_m:
-                            st.success(msg_m)
-                        else:
-                            st.warning(msg_m)
-            else:
-                st.error("Codigo no encontrado en reservas.csv.")
 
 
 # =============================================================================
@@ -245,16 +211,16 @@ if usuario_actual is None:
                         st.error(msg_auth)
 
         with col_l2:
-            with st.expander("Cuentas iniciales registradas en data/usuarios.csv (para pruebas y presentacion)", expanded=True):
+            with st.expander("Cuentas predeterminadas del sistema", expanded=False):
                 df_cuentas_demo = pd.DataFrame([
-                    {"Rol": "ADMIN", "Usuario": "admin", "Contrasena": "admin123", "Detalle": "Dashboard Entrega 3, Mapa y Gestion Total"},
-                    {"Rol": "PORTERIA", "Usuario": "porteria", "Contrasena": "porteria123", "Detalle": "Escaneo Optico de Ticket QR (Check-in / Check-out)"},
-                    {"Rol": "CLIENTE", "Usuario": "cliente_demo", "Contrasena": "cli123", "Detalle": "Carolina Mansilla (Patente BCDF-91)"},
-                    {"Rol": "CLIENTE", "Usuario": "jorge_santana", "Contrasena": "cli123", "Detalle": "Jorge Santana (Patente GHTR-19)"},
-                    {"Rol": "PROPIETARIO", "Usuario": "claudio_e01", "Contrasena": "prop123", "Detalle": "Claudio Gonzalez (Estacionamiento E01)"},
-                    {"Rol": "PROPIETARIO", "Usuario": "sebastian_e02", "Contrasena": "prop123", "Detalle": "Sebastian Aro (Estacionamiento E02)"},
-                    {"Rol": "PROPIETARIO", "Usuario": "martin_e03", "Contrasena": "prop123", "Detalle": "Martin Diaz (Estacionamiento E03)"},
-                    {"Rol": "PROPIETARIO", "Usuario": "matias_e04", "Contrasena": "prop123", "Detalle": "Matias Soto (Estacionamiento E04)"},
+                    {"Rol": "ADMIN", "Usuario": "admin", "Contrasena": "admin123", "Detalle": "Administracion y Dashboard"},
+                    {"Rol": "PORTERIA", "Usuario": "porteria", "Contrasena": "porteria123", "Detalle": "Control de Acceso QR"},
+                    {"Rol": "CLIENTE", "Usuario": "cliente_demo", "Contrasena": "cli123", "Detalle": "Carolina Mansilla (BCDF-91)"},
+                    {"Rol": "CLIENTE", "Usuario": "jorge_santana", "Contrasena": "cli123", "Detalle": "Jorge Santana (GHTR-19)"},
+                    {"Rol": "PROPIETARIO", "Usuario": "claudio_e01", "Contrasena": "prop123", "Detalle": "Claudio Gonzalez (E01)"},
+                    {"Rol": "PROPIETARIO", "Usuario": "sebastian_e02", "Contrasena": "prop123", "Detalle": "Sebastian Aro (E02)"},
+                    {"Rol": "PROPIETARIO", "Usuario": "martin_e03", "Contrasena": "prop123", "Detalle": "Martin Diaz (E03)"},
+                    {"Rol": "PROPIETARIO", "Usuario": "matias_e04", "Contrasena": "prop123", "Detalle": "Matias Soto (E04)"},
                 ])
                 st.dataframe(df_cuentas_demo, use_container_width=True, hide_index=True)
 
@@ -640,17 +606,16 @@ elif usuario_actual.rol == "PROPIETARIO":
 
 
 # =============================================================================
-# VISTA EXCLUSIVA ROL 4: ADMINISTRACION (DASHBOARD ENTREGA 3 + GESTION TOTAL)
+# VISTA EXCLUSIVA ROL 4: ADMINISTRACION
 # =============================================================================
 elif usuario_actual.rol == "ADMIN":
-    tab_d3, tab_mapa, tab_reasig, tab_sobre, tab_port_adm, tab_csv, tab_anexo = st.tabs([
-        "Dashboard Dinamico (Entrega 3)",
+    tab_d3, tab_mapa, tab_reasig, tab_sobre, tab_port_adm, tab_csv = st.tabs([
+        "Dashboard Operacional y Economico",
         "Mapa de Ocupacion",
         "Asignar y Reasignar",
         "Sobreestadia y Umbral Theta",
         "Porteria QR",
         "Usuarios, CSV y Bot Google",
-        "Anexo Tecnico y Guia Demo",
     ])
 
     with tab_d3:
@@ -917,11 +882,3 @@ elif usuario_actual.rol == "ADMIN":
                     st.success(msg_c)
                 else:
                     st.error(msg_c)
-
-    with tab_anexo:
-        ruta_anexo = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ANEXO_TECNICO_ENTREGA_FINAL.md")
-        if os.path.exists(ruta_anexo):
-            with open(ruta_anexo, "r", encoding="utf-8") as fa:
-                st.markdown(fa.read())
-        else:
-            st.write("Archivo ANEXO_TECNICO_ENTREGA_FINAL.md disponible en la raiz del proyecto.")

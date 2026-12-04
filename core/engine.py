@@ -987,16 +987,45 @@ class MotorSIGE:
         codigo_qr_o_id: str,
         accion: str,
         minutos_reales: Optional[int] = None,
+        ahora_referencia: Optional[datetime] = None,
     ) -> Tuple[bool, str]:
         res = self.obtener_reserva(codigo_qr_o_id)
         if not res:
             return False, f"Ticket QR '{codigo_qr_o_id}' no corresponde a ninguna reserva registrada."
 
         est = self.obtener_estacionamiento(res.id_estacionamiento)
+        hoy_str = (ahora_referencia or obtener_ahora_chile()).date().isoformat()
 
         if accion == "CHECK_IN":
             if res.estado != "CONFIRMADA":
                 return False, f"La reserva {res.id_reserva} no puede registrar Check-in porque su estado actual es {res.estado}."
+
+            if res.fecha != hoy_str:
+                self._registrar_evento(
+                    tipo_evento="CHECK_IN_RECHAZADO_FECHA",
+                    rol_actor="Porteria",
+                    id_estacionamiento=res.id_estacionamiento,
+                    id_reserva=res.id_reserva,
+                    propietario=res.propietario,
+                    cliente=res.cliente,
+                    fecha_operacion=hoy_str,
+                    hora_inicio=res.hora_inicio,
+                    hora_fin=res.hora_fin,
+                    estado_resultante=res.estado,
+                    valor_operacion=0,
+                    detalle=(
+                        f"Ingreso QR rechazado en Porteria: la reserva {res.id_reserva} corresponde a la fecha "
+                        f"{res.fecha} y la fecha actual es {hoy_str}."
+                    ),
+                    origen_dato="OPERACION_VIVO",
+                )
+                self.guardar()
+                return (
+                    False,
+                    f"Ingreso denegado: La reserva {res.id_reserva} es para el dia {res.fecha} "
+                    f"y hoy es {hoy_str}. Solo se permite el ingreso en la fecha reservada.",
+                )
+
             res.estado = "EN_CURSO"
             aviso_reasig = (
                 f" (Nota: reubicado desde {res.estacionamiento_original} a {res.id_estacionamiento})"
